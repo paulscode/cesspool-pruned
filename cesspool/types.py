@@ -8,6 +8,7 @@ a wrong entry here shows up as a contradiction on the page.
 KNOTS = "Knots default"
 PLUMB = "Plumb"
 KNOTS_SINCE = "29.4.3"  # the Knots release that took in knots#319, #400, #422 and #463; "knots_since" marks the kinds it made Knots defaults
+KNOTS_RECOUNT_SINCE = "29.5.1"  # the Knots release that took in knots#470, the recount from verified keys
 NONE = "No filter yet"
 ALLOWED = "Allowed"
 NOT_SPAM = "Not spam"
@@ -20,12 +21,37 @@ TYPES = {
         "how": "Each unused 33-byte key in the revealed witness script is payload. One reveal can carry hundreds of inputs.",
         "filter": KNOTS, "knots_since": KNOTS_SINCE, "option": "-rejectfakemultisig",
         "prs": [("knots#422", "https://github.com/bitcoinknots/bitcoin/pull/422")],
-        "note": "Knots since 29.4.3 and Plumb count each unsigned key past ten in a script as data, and Knots also refuses the BPUB file format outright (knots#463). A reveal with ten or fewer unsigned keys in each script gets through. Plumb keeps the switch; Knots has none. Since plumb9 Plumb also counts a key in a witness script as signed only when a signature in the spend verified against it (knots#470), so a signature check that never runs, or fails on an empty signature, proves nothing; Knots 29.5 credits a key when a signature check sits beside it, up to the number of signatures the witness carries.",
+        "note": "Knots since 29.4.3 and Plumb count each unsigned key past ten in a script as data, and Knots also refuses the BPUB file format outright (knots#463). Plumb keeps the switch; Knots has none. Since 29.5.1 Knots counts a key in a witness script as signed only when a signature in the spend verified against it (knots#470), as Plumb has since plumb9, so a signature check that never runs, or fails on an empty signature, proves nothing; Knots before 29.5.1 credited a key when a signature check sat beside it, up to the number of signatures the witness carried. Since plumb12 Plumb also counts the witness items a reveal hands to such checks, past 42 bytes an input (plumb#8).",
+    },
+    "fake-multisig-padded": {
+        "name": "Padded fake multisig",
+        "what": "Spends a multisig script with eight or more public keys that no signature needs, followed by `OP_TOALTSTACK OP_SIZE 64 OP_EQUAL OP_NOTIF`, signature checks, `OP_ENDIF` and drops. A 64-byte item on top of the stack skips the checks, and the drops remove the items the witness left.",
+        "how": "Knots before 29.5.1 counted a key as proven for each signature its OP_CHECKMULTISIG asks for and for each OP_CHECKSIG in the script, whether it ran or not, up to the number of witness items of 64 to 73 bytes, and let ten more go, so the checks and items here stood in for signatures. Since 29.5.1 Knots counts the keys no verified signature proves, past 10 an input (knots#470), as Plumb has since plumb9 under `-rejectfakemultisig`, and since Plumb 12 Plumb also counts the witness items no verified signature check used, past 42 an input (`-rejectunverifiedwitness`).",
+        "filter": KNOTS, "knots_since": KNOTS_RECOUNT_SINCE, "option": "-rejectfakemultisig",
+        "line": "Plumb counts unproven keys under `-rejectfakemultisig` (knots#470) and, since plumb12, dropped items under `-rejectunverifiedwitness` (plumb#8); the verdict says which refused it.",
+        "line_knots": "Knots counts the unproven keys as data by default since 29.5.1 (knots#470); Plumb keeps a switch, `-rejectfakemultisig`, and since plumb12 also counts the dropped items under `-rejectunverifiedwitness` (plumb#8). The verdict says which refused it.",
+        "prs": [("knots#470", "https://github.com/bitcoinknots/bitcoin/pull/470"), ("plumb#8", "https://github.com/plumb-node/plumb/pull/8")],
+    },
+    "fake-multisig-equal": {
+        "name": "Fake multisig with OP_1 OP_EQUAL",
+        "what": "Spends a multisig script with eight or more public keys that no signature needs, followed by `OP_1 OP_EQUAL`, which leaves the multisig's result as it was. Only the signing keys are real; the rest are file bytes dressed as keys.",
+        "how": "Knots' BPUB rule (knots#463) reads a multisig only where it ends the script, so the two opcodes after it keep these reveals out of its count. knots#525 reads BPUB multisigs anywhere in a witness script. Plumb carries it since plumb16, under `-rejectbpub`; Knots 29.5.1 does not have it.",
+        "filter": PLUMB, "option": "-rejectbpub",
+        "line": "Plumb counts the BPUB files among these under `-rejectbpub` since plumb16, which carries knots#525; Knots 29.5.1 does not have knots#525.",
+        "prs": [("knots#525", "https://github.com/bitcoinknots/bitcoin/pull/525")],
     },
     "p2wsh-run": {
         "name": "Dust P2WSH run",
-        "what": "Pays 546 sats or less to each output in a run of P2WSH outputs. Each output commits to a witness script that is revealed when the output is spent.",
-        "how": "The payload is not in this transaction: it lands on chain when the outputs are spent, in the scripts revealed then, mostly as unused multisig keys. Plumb counts each output in the run as data and refuses the transaction; Knots relays it.",
+        "what": "A run of three or more distinct P2WSH outputs sharing one value of 353 sats or less, which Plumb counts as data, in a transaction without OLGA framing, tagged or not.",
+        "how": "cesspool counts no payload in these outputs. If a spend of them reveals data, cesspool counts it in the spending transaction. Plumb refuses a transaction with such outputs; Knots counts nothing in them.",
+        "staged": True,
+        "filter": PLUMB, "option": "-rejectfakeoutputs",
+        "prs": [("knots#389", "https://github.com/bitcoinknots/bitcoin/pull/389")],
+    },
+    "small-output-run": {
+        "name": "Small P2WSH or P2SH run",
+        "what": "105 or more P2WSH or P2SH outputs of 900 sats or less each, paid to different scripts, which Plumb counts as data since Plumb 17. BPUB files are funded this way: the transaction that reveals the file spends these outputs.",
+        "how": "cesspool counts no payload in these outputs. If a spend of them reveals data, cesspool counts it in the spending transaction. Plumb refuses a transaction with such outputs; Knots counts nothing in them.",
         "staged": True,
         "filter": PLUMB, "option": "-rejectfakeoutputs",
         "prs": [("knots#389", "https://github.com/bitcoinknots/bitcoin/pull/389")],
@@ -33,13 +59,27 @@ TYPES = {
     "olga": {
         "name": "OLGA / Stamps in P2WSH",
         "what": "The Stamps OLGA framing: a length prefix and the `stamp:` tag, then the payload in consecutive P2WSH output hashes.",
-        "how": "Knots refuses the `stamp:` tag with `-rejecttokens`, and its data-carrier count books the framed outputs as data outside OP_RETURN, so either rule alone stops it. Plumb inherits both.",
+        "how": "Knots refuses the `stamp:` tag with `-rejecttokens`, and its data-carrier count books the framed outputs as data outside OP_RETURN, so either rule alone refuses it. Plumb inherits both.",
         "filter": KNOTS, "option": "-rejecttokens",
     },
     "olga-acme": {
         "name": "ACME in P2WSH",
         "what": "The OLGA framing with the tag changed to `ACME`: a length prefix, then the payload in consecutive P2WSH output hashes.",
-        "how": "Four changed bytes walk past Knots' `stamp:` check, so stock Knots relays it. Plumb's output filter counts the outputs: three or more P2WSH outputs sharing one dust value, or a hash that reads as data, mark the whole run.",
+        "how": "Four changed bytes walk past Knots' `stamp:` check, so stock Knots relays it. Plumb's output filter counts the outputs: three or more distinct P2WSH outputs sharing one value of 353 sats or less, or a hash that reads as data along with other outputs of its type and value.",
+        "filter": PLUMB, "option": "-rejectfakeoutputs",
+        "prs": [("knots#389", "https://github.com/bitcoinknots/bitcoin/pull/389")],
+    },
+    "olga-untagged": {
+        "name": "OLGA framing without a tag",
+        "what": "P2WSH output hashes that, read in output order, start with a 2-byte length and carry that many bytes after it, ending inside the last P2WSH output, with every byte after them in that output zero: the OLGA framing with no tag.",
+        "how": "Knots' OLGA check needs the `stamp:` tag, so it does not see this, and Knots counts nothing in the hashes. Plumb counts the outputs when its output filter's rules mark them, and cesspool counts Plumb's bytes for them as payload.",
+        "filter": PLUMB, "option": "-rejectfakeoutputs",
+        "prs": [("knots#389", "https://github.com/bitcoinknots/bitcoin/pull/389")],
+    },
+    "p2wsh-data": {
+        "name": "Data in P2WSH hashes",
+        "what": "P2WSH outputs Plumb counts as data outside any run of three or more distinct P2WSH outputs at one value of 353 sats or less: an output whose 32-byte hash looks like data, along with other outputs of its type and value, in a transaction without OLGA framing.",
+        "how": "cesspool counts Plumb's bytes for them as payload. Knots counts nothing in them.",
         "filter": PLUMB, "option": "-rejectfakeoutputs",
         "prs": [("knots#389", "https://github.com/bitcoinknots/bitcoin/pull/389")],
     },
@@ -123,6 +163,13 @@ TYPES = {
         "what": "Input data the policy code counts that the field guide has no name for yet.",
         "how": "Unnamed shape. If you know what it is, open an issue.",
         "filter": KNOTS,
+    },
+    "witness-items": {
+        "name": "Unverified witness items",
+        "what": "Data handed to a P2WSH, P2SH-P2WSH or tapscript spend as witness items that the script drops, or passes to a signature check that never runs.",
+        "how": "After the script check Plumb counts the bytes of every item that matches no signature that verified and no key one verified against, past 42 an input. Knots counts nothing in them. cesspool lists these items only in a transaction Plumb refuses, since one it relays can carry a hash preimage or a key the script checks by hash, which pass the bar.",
+        "filter": PLUMB, "option": "-rejectunverifiedwitness",
+        "prs": [("plumb#8", "https://github.com/plumb-node/plumb/pull/8")],
     },
     "runes": {
         "name": "Runestone",
@@ -264,7 +311,7 @@ TYPES = {
 
 # What a protocol's defenders say, and why it still fails the bar on /about/#bar. Shown in the field guide.
 CASES = {
-    "fake-multisig": "Nobody defends this one in public. The inputs were checked, in blocks 961640 to 976951: 319,602 of 319,604 hold 1,000 sats or less, and 319,478 were funded by dust P2WSH runs. No wallet keeps coins that way.",
+    "fake-multisig": "Nobody defends this one in public. The inputs were checked, in blocks 961640 to 976951: 319,602 of 319,604 hold 1,000 sats or less, and 319,478 were funded by runs of three or more distinct P2WSH outputs sharing one value of 546 sats or less. No wallet keeps coins that way.",
     "inscription": "Its defenders say it pays its fees and uses witness space the way segwit allows. It fails the bar because the envelope never runs: it is storage.",
     "bare-inscription": "Its defenders say it pays its fees and uses witness space the way segwit allows. It fails the bar because the pushes are dropped unused: it is storage.",
     "envelope": "Its defenders say it pays its fees and uses witness space the way segwit allows. It fails the bar because the envelope never runs: it is storage.",

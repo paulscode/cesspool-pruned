@@ -570,7 +570,7 @@
       if (!rows.length) return;
       // The transactions, newest first, PAGE at a time.
       var t = el("table");
-      t.appendChild(el("tr", {}, el("th", { text: "Block" }), el("th", { text: "Time" }), el("th", { text: "This address" }), el("th", { text: "Type" }), el("th", { text: "Transaction" })));
+      t.appendChild(el("tr", {}, el("th", { text: "Block" }), el("th", { text: "Time" }), el("th", { text: "This address" }), el("th", { text: "Kind" }), el("th", { text: "Transaction" })));
       var shown = 0, more = el("button", { cls: "btn ghost", text: "" });
       function page() {
         rows.slice(shown, shown + PAGE).forEach(function (x) {
@@ -635,11 +635,11 @@
     });
     return ul;
   }
-  // Plumb's own filters behind a refusal, most bytes first: those measured in fc, plus any a reason names,
-  // plus knots#470's recount (cat.recount) when it counts bytes. Knots 29.5 applies the other measured rules
-  // itself (cat.knots_rules), so they are not Plumb's own.
+  // Plumb's own filters behind a refusal, most bytes first: those measured in fc, plus any a reason names.
+  // Knots 29.5.1 applies the other measured rules itself (cat.knots_rules), knots#470's recount (cat.recount)
+  // included, as part of its unproven-key rule, so they are not Plumb's own.
   function plumbOwn(cat, tx, dataRs) {
-    var fc = tx.fc || {}, options = (cat.plumb_own || cat.plumb_options || []).concat(cat.recount ? [cat.recount[0]] : []);
+    var fc = tx.fc || {}, options = cat.plumb_own || cat.plumb_options || [];
     var own = Object.keys(fc).filter(function (o) { return options.indexOf(o) >= 0 && fc[o]; });
     dataRs.forEach(function (r) {
       var rule = cat.rules && cat.rules[r];
@@ -648,22 +648,70 @@
     own.sort(function (a, b) { return (fc[b] || 0) - (fc[a] || 0); });
     return own;
   }
-  // How a refusal sentence names one of Plumb's own filters, with its source link.
+  // How a refusal sentence names one of Plumb's own filters.
   function ownName(cat, o) {
     var f = document.createDocumentFragment();
-    if (cat.recount && o === cat.recount[0]) {
-      f.appendChild(text("recount from verified keys ("));
-      f.appendChild(el("a", { href: cat.recount[1], text: o }));
-      f.appendChild(text(", under ")); f.appendChild(el("code", { text: "-rejectfakemultisig" })); f.appendChild(text(")"));
-      return f;
-    }
     f.appendChild(el("code", { text: o }));
     return f;
   }
-  // The bytes Knots' rule o counts, as Plumb measured it: Plumb's -rejectfakemultisig count holds its recount
-  // from verified keys too, which Knots does not count.
+  // The bytes Knots' rule o counts, as Plumb measured it. Plumb's -rejectfakemultisig count holds its recount
+  // from verified keys too, and Knots counts the same keys since 29.5.1 (knots#470).
+  // Plumb's count for a rule in cat.knots_ahead holds what that pull request adds, which Knots does not count.
   function knotsBytes(cat, fc, o) {
-    return (fc[o] || 0) - (cat.recount && o === "-rejectfakemultisig" ? fc[cat.recount[0]] || 0 : 0);
+    var a = cat.knots_ahead || {};
+    return (fc[o] || 0) - Object.keys(a).filter(function (pr) { return a[pr][0] === o; })
+      .reduce(function (t, pr) { return t + (fc[pr] || 0); }, 0);
+  }
+  // [rule, pull request, url, bytes] for each pull request Plumb carries ahead of Knots that adds bytes to this count
+  // (site.py ahead), and its sentence for a by-line (site.py ahead_sentence)
+  function ahead(cat, fc) {
+    var a = cat.knots_ahead || {};
+    return Object.keys(a).filter(function (pr) { return (fc[pr] || 0) > 0; })
+      .map(function (pr) { return [a[pr][0], pr, a[pr][1], fc[pr]]; });
+  }
+  function aheadSentences(cat, fc, also, box) {
+    ahead(cat, fc).forEach(function (x) {
+      box.appendChild(text(" " + cat.plumb + (also ? " also" : "") + " carries "));
+      box.appendChild(el("a", { href: x[2], text: x[1] }));
+      box.appendChild(text(", which " + cat.knots_name + " does not: it makes "));
+      box.appendChild(el("code", { text: x[0] }));
+      box.appendChild(text(" count " + num(x[3]) + " B more here."));
+    });
+  }
+  // The bytes -rejectbpub and -rejectunprovenkeys count between them (site.py group_bytes, cat.bpub_group), and how a
+  // by-line names the two (group_name) and says what they count (group_sentence)
+  function groupBytes(cat, fc) {
+    var g = cat.bpub_group;
+    return g && fc[g[0]] > 0 ? fc[g[0]] : 0;
+  }
+  function groupName(cat, box) {
+    var g = cat.bpub_group;
+    box.appendChild(el("code", { text: "-rejectbpub" }));
+    var s = sourceLink(cat, "-rejectbpub"); if (s) box.appendChild(s);
+    box.appendChild(text(", which " + cat.plumb + " carries with "));
+    box.appendChild(el("a", { href: g[2], text: g[1] }));
+    box.appendChild(text(", and Plumb's own "));
+    box.appendChild(el("code", { text: "-rejectunprovenkeys" }));
+  }
+  function groupSentence(cat, fc, box) {
+    var b = groupBytes(cat, fc);
+    if (!b) return;
+    box.appendChild(text(" "));
+    groupName(cat, box);
+    box.appendChild(text(" count " + num(b) + " B here between them."));
+  }
+  // The source link of Knots' rule o, with knots#470 beside knots#422 where the recount counted bytes
+  // (site.py knots_source).
+  function knotsSource(cat, fc, o) {
+    var s = cat.knots_source && cat.knots_source[o];
+    if (!(o === "-rejectfakemultisig" && cat.recount && fc[cat.recount[0]] && s)) return sourceLink(cat, o);
+    var f = document.createDocumentFragment();
+    f.appendChild(text(" ("));
+    f.appendChild(el("a", { href: s[1], text: s[0] }));
+    f.appendChild(text(", "));
+    f.appendChild(el("a", { href: cat.recount[1], text: cat.recount[0] }));
+    f.appendChild(text(")"));
+    return f;
   }
   // Knots' own data-counting rules behind a refusal, most bytes first, as the engine measured them.
   function knotsMeasured(cat, tx) {
@@ -672,6 +720,15 @@
       .sort(function (a, b) { return knotsBytes(cat, fc, b) - knotsBytes(cat, fc, a); });
   }
   function text(s) { return document.createTextNode(s); }
+  // Whether a transaction's record has Knots counting data in it (site.py knots_counts).
+  function knotsCounts(tx) {
+    var dc = tx.dc && tx.dc.knots;
+    return !!(dc && dc[0] + dc[1] > 0);
+  }
+  // Whether a transaction's record has Knots counting data in it or giving a reason (site.py knots_acts).
+  function knotsActs(tx) {
+    return !!((tx.x && tx.x.knots && tx.x.knots.length) || knotsCounts(tx));
+  }
   // For a transaction this software relays: the settings whose value would refuse it. The engine found
   // each value by rerunning the policy checks with that one setting changed (tx.fx); a setting no value
   // of refuses it is left out.
@@ -723,15 +780,28 @@
     // Name Plumb's filter only when Plumb refuses the transaction; fc alone measures bytes
     var plumbAll = (tx.x && tx.x.plumb) || [], plumbRs = plumbAll.filter(function (r) { return DATA_REASON.test(r); });
     var own = k === "knots" && plumbAll.length ? plumbOwn(cat, tx, plumbRs) : [];
+    var ah = k === "knots" && plumbAll.length ? ahead(cat, tx.fc || {}) : [];
+    // the two rules of cat.bpub_group count as two for the verb (site.py refuse_with)
+    var group = k === "knots" && plumbAll.length && groupBytes(cat, tx.fc || {}) > 0;
     box.appendChild(text("No ")); box.appendChild(el("code", { text: "datacarriersize" }));
     box.appendChild(text(", no ")); box.appendChild(el("code", { text: "maxscriptsize" }));
     box.appendChild(text(" of " + lim.mss_floor + " or more, no ")); box.appendChild(el("code", { text: "bytespersigopstrict" }));
     box.appendChild(text(" up to " + lim.bpss_max + " and no ")); box.appendChild(el("code", { text: "dustrelayfee" }));
     box.appendChild(text(" up to " + conf(lim.dust_max) + " refuses it."));
-    if (own.length) {
+    if (own.length || ah.length || group) {
       box.appendChild(text(" " + cat.plumb + "'s "));
       own.forEach(function (o, i) { if (i) box.appendChild(text(", ")); box.appendChild(ownName(cat, o)); });
-      box.appendChild(text(own.length > 1 ? " do." : " does."));
+      ah.forEach(function (x, i) {
+        if (own.length || i) box.appendChild(text(", "));
+        box.appendChild(el("code", { text: x[0] })); box.appendChild(text(" with ")); box.appendChild(el("a", { href: x[2], text: x[1] }));
+      });
+      if (group) {
+        if (own.length || ah.length) box.appendChild(text(", "));
+        var g = cat.bpub_group;
+        box.appendChild(el("code", { text: "-rejectbpub" })); box.appendChild(text(" with ")); box.appendChild(el("a", { href: g[2], text: g[1] }));
+        box.appendChild(text(" and ")); box.appendChild(el("code", { text: "-rejectunprovenkeys" }));
+      }
+      box.appendChild(text(own.length + ah.length + (group ? 2 : 0) > 1 ? " do." : " does."));
     }
     return box;
   }
@@ -766,12 +836,12 @@
       var f = document.createDocumentFragment();
       f.appendChild(ownName(cat, o));
       if (fc[o]) f.appendChild(document.createTextNode(" counts " + num(fc[o]) + " B"));
-      var s = cat.recount && o === cat.recount[0] ? null : sourceLink(cat, o); if (s) f.appendChild(s);
+      var s = sourceLink(cat, o); if (s) f.appendChild(s);
       return f;
     });
     // Two filters covering the same bytes: neither changes the count alone, together they do.
-    var ownMeasured = Object.keys(fc).some(function (o) { return (cat.plumb_own || []).indexOf(o) >= 0 || (cat.recount && o === cat.recount[0]); });
-    if (added > 0 && !ownMeasured) parts.push(document.createTextNode("its filters together count " + num(added) + " B that Knots does not"));
+    var ownMeasured = Object.keys(fc).some(function (o) { return (cat.plumb_own || []).indexOf(o) >= 0; });
+    if (added > 0 && !ownMeasured && !ahead(cat, fc).length && !groupBytes(cat, fc)) parts.push(document.createTextNode("its filters together count " + num(added) + " B that Knots does not"));
     var box = el("div", { cls: "by" }), knotsRefuses = knots.some(function (r) { return DATA_REASON.test(r); });
     // Knots' own rules, with the bytes each one counts where the engine measured them
     var krules = function (b) {
@@ -779,23 +849,27 @@
       b.appendChild(document.createTextNode(ks.length ? "Knots' rules refuse it: " : "Knots' rules refuse it."));
       ks.forEach(function (o, i) {
         if (i) b.appendChild(document.createTextNode("; "));
-        b.appendChild(el("code", { text: o })); b.appendChild(document.createTextNode(" counts " + num(knotsBytes(cat, fc, o)) + " B"));
-        var s = sourceLink(cat, o); if (s) b.appendChild(s);
+        // a rule Knots applies with no switch goes by its name: the switch is Plumb's (site.py plumb_by)
+        var nm = (cat.knots_no_switch || []).indexOf(o) >= 0 && (cat.knots_rule_names || {})[o];
+        b.appendChild(nm ? document.createTextNode(nm) : el("code", { text: o })); b.appendChild(document.createTextNode(" counts " + num(knotsBytes(cat, fc, o)) + " B"));
+        var s = knotsSource(cat, fc, o); if (s) b.appendChild(s);
       });
       if (ks.length) b.appendChild(document.createTextNode("."));
     };
     if (!parts.length) {
-      if (knotsRefuses) { krules(box); box.appendChild(document.createTextNode(" None of Plumb's own filters is needed here.")); also(box); return box; }
+      if (knotsRefuses) { krules(box); aheadSentences(cat, fc, true, box); groupSentence(cat, fc, box); box.appendChild(document.createTextNode(" None of Plumb's own filters is needed here.")); also(box); return box; }
+      if (ahead(cat, fc).length || groupBytes(cat, fc)) { box.appendChild(text(cat.knots_name + " relays it.")); aheadSentences(cat, fc, false, box); groupSentence(cat, fc, box); also(box); return box; }
       box.appendChild(document.createTextNode("Knots relays it; the refusal comes from rules Knots does not have: "));
       dataRs.filter(function (r) { return knots.indexOf(r) < 0; }).forEach(function (r, i) { if (i) box.appendChild(document.createTextNode(", ")); box.appendChild(el("code", { text: r })); });
       box.appendChild(document.createTextNode("."));
       also(box);
       return box;
     }
-    if (knotsRefuses) { krules(box); box.appendChild(document.createTextNode(" Plumb's own filters add: ")); }
+    if (knotsRefuses) { krules(box); aheadSentences(cat, fc, true, box); groupSentence(cat, fc, box); box.appendChild(document.createTextNode(" Plumb's own filters add: ")); }
     else box.appendChild(document.createTextNode("Refused by Plumb's own filters: "));
     parts.forEach(function (p, i) { if (i) box.appendChild(document.createTextNode("; ")); box.appendChild(p); });
     box.appendChild(document.createTextNode("."));
+    if (!knotsRefuses) { aheadSentences(cat, fc, true, box); groupSentence(cat, fc, box); }
     also(box);
     return box;
   }
@@ -893,7 +967,9 @@
 
   function render(out, tx, b, cat, plumb) {
     out.textContent = "";
-    var tier = tx.cb ? "coinbase" : (tx.k || "clean"), types = tx.ty || [], info = types.length ? (cat.types[types[0]] || { name: types[0] }) : null;
+    // a sewage transaction of no known kind is "unknown", as site.py's dissection names it
+    var tier = tx.cb ? "coinbase" : (tx.k || "clean"), types = tx.ty || [], info = types.length ? (cat.types[types[0]] || { name: types[0] })
+      : tier === "sewage" ? { name: "unknown", what: "", how: "" } : null;
     var title, st, sec = el("section", { cls: "dis" + (tier === "gray" ? " gray" : tier === "clean" ? " normal" : tier === "coinbase" ? " coinbase" : "") + (tx.m ? " missed" : "") }), what = [];
     if (tier === "coinbase") {
       title = "Coinbase"; st = [stamp("Block reward", "var(--water)")];
@@ -910,7 +986,7 @@
         if (more) what.push(el("p", {}, el("b", { text: "Also found: " + more.name + ". " }), prose(more.what)));
       });
       if (info.staged) what.push(el("p", {}, "Counted as data: ", el("b", { text: num(tx.i.concat(tx.o).reduce(function (a, r) { return a + (r.d || 0); }, 0)) + " bytes" }), " of a " + num(tx.s) + "-byte transaction, in the rows marked below. ",
-        "The payload itself comes when those outputs are spent. This page shows sizes, never the bytes."));
+        "If a spend of those outputs reveals data, cesspool counts it in the spending transaction. This page shows sizes, never the bytes."));
       else what.push(el("p", {}, "Payload: ", el("b", { text: num(tx.dt || 0) + " bytes" }), " of a " + num(tx.s) + "-byte transaction. ",
         "The rows marked below are where it sits. This page shows sizes, never the bytes."));
       if (info.option && info.option.indexOf("-datacarriersize") === 0) {
@@ -919,7 +995,25 @@
           var dcs = cat.dcsize || {};
           what.push(el("p", { cls: "small" }, plumb + "'s default ", el("code", { text: "datacarriersize=" + dcs.plumb }), " refuses this kind once it counts more than " + dcs.plumb + " bytes; Knots' default is " + dcs.knots + "."));
         }
-      } else if (info.option && (info.filter === cat.filters.plumb || info.filter === cat.filters.knots)) {
+      } else if (info.line) {
+        // a type that names its own filters (the padded fake multisig), shown as site.py shows it: not on a miss, and
+        // its line_knots, which says Knots counts it as data, only where this record has Knots counting data in it
+        if (!tx.m) what.push(el("p", { cls: "small" }, prose(info.line_knots && knotsCounts(tx) ? info.line_knots : info.line)));
+      } else if (info.option && info.filter === cat.filters.knots && info.knots_since && (cat.knots_no_switch || []).indexOf(info.option) >= 0) {
+        // a rule Knots took in with no switch, the option Plumb's: the block page's line (site.py filter_line), shown
+        // only where this transaction's record has Knots counting data in it
+        if (knotsCounts(tx)) {
+          var nl = el("p", { cls: "small" }, "Knots counts it as data by default since " + info.knots_since);
+          if ((info.prs || []).length) {
+            nl.appendChild(text(" ("));
+            info.prs.forEach(function (p, i) { if (i) nl.appendChild(text(" ")); nl.appendChild(el("a", { href: p[1], text: p[0] })); });
+            nl.appendChild(text(")"));
+          }
+          nl.appendChild(text("; Plumb keeps a switch, ")); nl.appendChild(el("code", { text: info.option })); nl.appendChild(text("."));
+          what.push(nl);
+        }
+      } else if (info.option && (info.filter === cat.filters.plumb || (info.filter === cat.filters.knots && knotsActs(tx)))) {
+        // a rule Knots ships, named only where this transaction's record has Knots counting data or refusing it
         var line = el("p", { cls: "small" }, (info.filter === cat.filters.plumb ? "Plumb ships " : "Knots ships "), el("code", { text: info.option }));
         (info.prs || []).forEach(function (p) { line.appendChild(document.createTextNode(" ")); line.appendChild(el("a", { href: p[1], text: p[0] })); });
         what.push(line);
@@ -942,7 +1036,11 @@
       title = kn ? kn.name : sh[0]; st = [stamp("Normal", "var(--ok)")];
       what.push(el("p", { text: kn ? kn.what : sh[1] }));
       var anyRefusal = tx.x && ["knots", "plumb"].some(function (k) { return tx.x[k].length; });
-      what.push(el("p", {}, el("b", { text: "Not spam. " }), anyRefusal
+      // bytes -rejectunverifiedwitness counts in a transaction Plumb relays: not listed for those alone (classify.py)
+      var uwb = (tx.fc || {})["-rejectunverifiedwitness"] || 0;
+      what.push(el("p", {}, el("b", { text: "Not spam. " }), uwb
+        ? plumb + " counts " + num(uwb) + " B of witness items no verified signature check used, inside its data allowance. Such an item can be a hash preimage or a key the script checks by hash, which pass the bar, so cesspool does not list a transaction for them alone." + (anyRefusal ? " One of the policies below refuses it for a reason that is not a data rule." : "")
+        : anyRefusal
         ? "No input or output carries data that the policy code counts. One of the policies below refuses it for a reason that is not a data rule."
         : "No input or output carries data that Knots or " + plumb + " counts, and both relay it."));
     }
@@ -1006,7 +1104,9 @@
     out.appendChild(sec);
   }
 
-  // Block map: squarified treemap of every transaction, sized by vsize.
+  // Block map: squarified treemap of every transaction, sized by vsize. An entry of data.map is
+  // [vsize, fee, tier, index into data.spam or -1]; they stand in block order from the block's second
+  // transaction on, and the coinbase's entry comes last, with -2 for the index.
   var canvas = document.getElementById("map");
   var src = document.getElementById("mapdata");
   if (!canvas || !src) return;
@@ -1085,7 +1185,8 @@
     if (!h) { tip.style.display = "none"; return; }
     var t = h.q[0].t, s = t[3] >= 0 ? data.spam[t[3]] : null;
     var rate = t[0] ? (t[1] / t[0]).toFixed(1) : "0";
-    var html = "<b>" + (s ? esc(s.n) : "Payment") + "</b><br>" + t[0].toLocaleString() + " vB &middot; " + rate + " sat/vB";
+    var cbase = t[3] === -2;   // the coinbase: named, and with no fee rate, since it pays no fee
+    var html = "<b>" + (s ? esc(s.n) : cbase ? "Coinbase" : "Payment") + "</b><br>" + t[0].toLocaleString() + " vB" + (cbase ? "" : " &middot; " + rate + " sat/vB");
     if (s) html += (s.d ? "<br>" + s.d.toLocaleString() + " bytes of payload" : "") + (s.m ? "<br><span style=\"color:var(--miss)\">" + esc(data.pn) + " relays this</span>" : "");
     html += "<br><span style=\"opacity:.7\">Click for the details</span>";
     tip.innerHTML = html;
@@ -1099,7 +1200,7 @@
   canvas.addEventListener("click", function (ev) {
     var h = hit(ev);
     if (!h) return;
-    location.href = "/tx/?" + data.h + ":" + (h.q[0].i + 1);
+    location.href = "/tx/?" + data.h + ":" + (h.q[0].t[3] === -2 ? 0 : h.q[0].i + 1);   // the coinbase is transaction 0
   });
   draw();
   var rt;

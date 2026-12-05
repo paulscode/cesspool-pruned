@@ -6,7 +6,7 @@
 @media (max-width: 760px) { .brand .tld { display: inline; } .chainchip { display: none; } }
 
 /* The home page opens on the strip of newest blocks, with no hero above it. */
-.strip.home { padding-top: 26px; }
+.home .strip { padding-top: 26px; }
 
 /* Three verdicts side by side where Bitcoin Core is compared too (the SHA256 chain). */
 @media (min-width: 761px) { .verd:has(> div:nth-child(3)) { grid-template-columns: repeat(3, 1fr); } }

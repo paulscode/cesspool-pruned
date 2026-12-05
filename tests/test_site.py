@@ -32,7 +32,7 @@ class RemovedTests(unittest.TestCase):
             home = read(ns, "index.html")
             for gone in ("herogrid", "Latest sample", "Clean blocks carry payments", "Bitcoin water quality, block by block</div>", "bigcube"):
                 self.assertFalse(gone in home, f"did not expect {gone!r:.80}")
-            strip = home[home.index('<div class="strip home">'):home.index("<h2")]
+            strip = home[home.index('<div class="home">'):home.index("<h2")]
             self.assertEqual(re.findall(r'href="/block/(\d+)/"', strip), ["981499", "980000"])
 
     def test_no_page_has_the_plumb_card_or_the_discord_link(self):

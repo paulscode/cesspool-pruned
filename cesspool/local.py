@@ -705,6 +705,17 @@ def from_the_fork():
     return f"since the fork at height {FORK}" if s <= FORK else f"from {s} on"
 
 
+def block_max_weight(blake2b):
+    """The weight limit a block is measured against: BIP110's reduced cap on the BLAKE2b chain (upstream's
+    number), the usual 4,000,000 on the SHA256 chain, which never adopted it."""
+    return 4_000_000 if chain() == "sha256" else blake2b
+
+
+def header_bytes(blake2b):
+    """A block header's size: 164 bytes from the BLAKE2b fork on, 80 on the SHA256 chain."""
+    return 80 if chain() == "sha256" else blake2b
+
+
 def verdicts(names):
     """The policies a page compares. On the SHA256 chain Bitcoin Core follows the chain too, so its
     verdict, which the engine has always computed, is shown beside the others."""

@@ -204,7 +204,12 @@ tr.rank1 td { background: color-mix(in srgb, var(--sewage) 18%, transparent); }
 details.more summary { cursor: pointer; color: var(--muted); margin: 10px 0; }
 
 /* plumb callout */
-.plumbcta { border: 1px solid color-mix(in srgb, var(--plumb) 60%, var(--line)); background: color-mix(in srgb, var(--plumb) 8%, var(--panel)); border-radius: 8px; padding: 22px 24px; display: flex; gap: 22px; align-items: center; margin: 28px 0; }
+.plumbcta { border: 1px solid color-mix(in srgb, var(--plumb) 60%, var(--line)); background: color-mix(in srgb, var(--plumb) 8%, var(--panel)); border-radius: 8px; padding: 24px; display: flex; gap: 24px; align-items: center; margin: 28px 0; }
+/* Plumb's brand rules: the emblem 200 px wide or more, or NODUS VULT on its scroll stops being readable, and clear space of
+   30 of its 224 units (26.8 px here) around what it draws: the file's own margin, 3.75 to 4.9 px, plus 24 px of padding or gap. */
+.plumbcta .emblem { width: 200px; height: auto; flex: 0 0 auto; }
+/* The inline mark the box carried before the emblem. A page rendered before then that loads this file draws the
+   mark across the whole box without it, so it stays until no page carries that mark. */
 .plumbcta svg { width: 64px; height: 64px; flex: 0 0 auto; }
 .plumbcta h3 { font-size: 1.25rem; margin-bottom: 4px; }
 .plumbcta p { margin: 0 0 .5em; color: var(--muted); }
@@ -257,6 +262,30 @@ th .thsub { font-size: .72rem; text-transform: none; letter-spacing: 0; color: v
 .t-up { color: var(--miss); }
 .t-down { color: var(--ok); }
 .t-same { color: var(--muted); }
+
+/* month by month: bars on a time axis, Knots releases as lines across it, Plumb releases as ticks under it */
+.mo-chart { min-width: 340px; padding: 12px 10px 8px; }
+.mo-lane { position: relative; font-family: "Plex Mono", monospace; font-size: .7rem; line-height: 1.3em; color: var(--muted); }
+.mo-lab { position: absolute; top: 0; white-space: nowrap; }
+.mo-plot { position: relative; height: 180px; margin-top: 4px; border-bottom: 1px solid var(--line); }
+.mo-bar { position: absolute; bottom: 0; background: var(--sewage); border-radius: 2px 2px 0 0; }
+.mo-bar.part, .wk-sw.part { background: repeating-linear-gradient(135deg, var(--sewage) 0 3px, color-mix(in srgb, var(--sewage) 35%, transparent) 3px 6px); }
+.mo-v { position: absolute; z-index: 1; bottom: 100%; margin-bottom: 3px; padding: 0 2px; background: var(--panel); font-family: "Plex Mono", monospace; font-size: .72rem; color: var(--text); white-space: nowrap; }
+.mo-k { position: absolute; top: -4px; bottom: 0; width: 0; margin-left: -1px; border-left: 2px dashed var(--water); }
+.mo-months { margin-top: 4px; }
+.mo-plumb { margin-top: 6px; }
+.mo-t { position: absolute; top: 0; width: 9px; height: 9px; margin-left: -4.5px; }
+.mo-t::before { content: ""; position: absolute; left: 3.5px; top: 0; width: 2px; height: 9px; background: var(--plumb-hi); }
+.mo-pl { position: absolute; top: .8em; left: 0; right: 0; }
+.mo-sw { display: inline-block; margin-right: 6px; vertical-align: -1px; }
+.mo-sw.k { width: 0; height: 12px; border-left: 2px dashed var(--water); }
+.mo-sw.p { width: 2px; height: 10px; background: var(--plumb-hi); }
+.mo-tbl .on-narrow { display: none; }
+.mo-tbl th { white-space: normal; vertical-align: bottom; }
+@media (max-width: 900px) {
+  .mo-tbl .on-wide { display: none; } .mo-tbl .on-narrow { display: inline; } .mo-tbl div.on-narrow { display: block; } .mo-tbl td.wrapc { min-width: 0; } .mo-rules td:first-child code { font-size: .72rem; overflow-wrap: anywhere; }
+  .mo-tbl th, .mo-tbl td { padding: 8px 6px; font-size: .82rem; } .mo-tbl th { font-size: .72rem; } .mo-tbl td:first-child { white-space: normal; }
+}
 
 footer { border-top: 1px solid var(--line); margin-top: 60px; padding: 26px 0 40px; color: var(--faint); font-size: .84rem; }
 footer a { color: var(--muted); }

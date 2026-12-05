@@ -155,15 +155,21 @@ out.
 
 - `plumb-check/plumb_check_tests.cpp` is built into `test_bitcoin` from a Plumb
   tree (`plumb-check/build.sh`). It runs the shipped policy code on each
-  transaction three ways, each with that software's defaults: Bitcoin Core 31 (`-corepolicy` plus Core 30's legacy-sigop limit and multiple OP_RETURN outputs), stock Knots 29.5
-  (Plumb's two own filters off, `-permitlnrevokeleaf=0` and `-datacarriersize` at Knots' 83; since 29.4.3 Knots carries the dead-branch, bare-envelope, unproven-key and BPUB rules itself) and Plumb (42 since plumb7), and reports every reason each one
-  trips and the data bytes it counts. Plumb's count includes the recount knots#470 adds after the policy
-  script check, which credits a key only when a signature verified against it; the engine runs the script
-  check the way the node does to get those keys, and stock Knots 29.5 has no such recount. For Plumb it
-  also reports where the bytes sit
-  and how many each of five data-counting rules adds (the count with
-  that rule alone off) and how many the recount adds (the count with it
-  left out), and, when Plumb's 42-byte limit changes its reasons, the
+  transaction three ways, each with that software's defaults: Bitcoin Core 31 (`-corepolicy` plus Core 30's legacy-sigop limit and multiple OP_RETURN outputs), stock Knots 29.5.1
+  (Plumb's three own filters off, `-permitlnrevokeleaf=0` and `-datacarriersize` at Knots' 83; since 29.4.3 Knots carries the dead-branch, bare-envelope, unproven-key and BPUB rules itself) and Plumb (42 since plumb7), and reports every reason each one
+  trips and the data bytes it counts. Both counts include the recount knots#470 adds after the policy
+  script check, which credits a key only when a signature verified against it (in Plumb since plumb9,
+  in Knots since 29.5.1). Plumb's also includes, since plumb12, the witness items no verified signature
+  check used, past 42 bytes an input (plumb#8), which stock Knots 29.5.1 does not count; the engine runs
+  the script check the way the node does to get those keys and signatures. Plumb's BPUB rule carries
+  knots#525 since plumb16, which reads BPUB multisigs anywhere in a witness script and which Knots 29.5.1
+  does not have, so the Knots and Core counts take their BPUB bytes from a copy of Knots 29.5.1's own
+  `BPUBBytes` in the engine. Remove the copy when the Knots release named here includes knots#525.
+  For Plumb it also reports where the bytes sit, how much of each input's count is those witness items
+  (`data_uw`), how many each of six data-counting rules adds (the count with
+  that rule alone off), how many the recount adds (the count with it
+  left out, against the count with `-rejectunverifiedwitness` off) and how many knots#525 adds (the count
+  with Knots 29.5.1's `BPUBBytes` in its place), and, when Plumb's 42-byte limit changes its reasons, the
   reasons it gives at 83 (`p83`). Nothing reimplements a filter.
   The site shows the Knots and Plumb verdicts only: Bitcoin Core does not
   accept block 961640 or any block after it, so no Core node has these blocks.
@@ -179,6 +185,9 @@ out.
   pointed runes or a Counterparty enhanced send at it, and in what role. It
   reads runestones and Counterparty enhanced sends to find which addresses
   they point tokens to.
+- `cesspool/releases.tsv` lists the Knots and Plumb releases that `/monthly/`
+  marks, each with GitHub's `published_at`. A release gets its line when it
+  ships.
 - `tools/update.py` runs from cron each minute with `--watch 57`: it checks the
   node's tip every 2 seconds, and when the best block changes fetches new
   blocks over REST, reprocesses anything a reorg replaced, renders what

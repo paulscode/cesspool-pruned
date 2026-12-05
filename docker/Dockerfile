@@ -15,8 +15,8 @@
 
 # The Plumb release the verdicts come from. PLUMB_TAG must equal PLUMB_TAG in cesspool/site.py,
 # and the build stops when it does not: the pages name the release, so the binary has to be it.
-ARG PLUMB_TAG=v29.5.knots20260508.plumb10
-ARG PLUMB_COMMIT=95017d730d3d43903f60c9ec0f53d128c8694b81
+ARG PLUMB_TAG=v29.5.1.knots20260508.plumb17
+ARG PLUMB_COMMIT=70172847d310ae0be62de0de67cb1770cf62b752
 # reorg-watch, whose pool-naming rules cesspool/miner.py loads (MIT).
 ARG REORG_WATCH_COMMIT=6a47d78a0268240085006b068147a30bd53cb5ec
 ARG REORG_WATCH_SHA256=9c7355a56812427944968509a8594146a93c8b60cf9d162c4b93deff70215f6d
