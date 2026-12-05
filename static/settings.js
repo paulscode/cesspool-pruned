@@ -11,6 +11,7 @@
   function show(s) {
     if (!s) return;
     form.querySelectorAll("input[name=backfill]").forEach(function (r) { r.checked = (r.value === "1") === !!s.backfill; });
+    if (typeof s.mempool === "boolean") form.querySelectorAll("input[name=mempool]").forEach(function (r) { r.checked = (r.value === "1") === s.mempool; });
     if (select.querySelector('option[value="' + s.max_gb + '"]')) select.value = String(s.max_gb);
   }
   function gb(v) { return v ? v + " GB" : "no limit"; }
@@ -25,6 +26,8 @@
     e.preventDefault();
     var on = form.querySelector("input[name=backfill]:checked");
     var want = { backfill: !!on && on.value === "1", max_gb: parseInt(select.value, 10) };
+    var mp = form.querySelector("input[name=mempool]:checked");
+    if (mp) want.mempool = mp.value === "1";
     if (want.max_gb && used > want.max_gb * 1073741824) {
       var over = ((used - want.max_gb * 1073741824) / 1073741824).toFixed(1);
       if (!window.confirm("This chain's blocks take " + (used / 1073741824).toFixed(1) + " GB now. Lowering the limit to " + gb(want.max_gb) +

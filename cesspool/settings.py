@@ -4,14 +4,14 @@ own (Umbrel). StartOS has actions for the same two, and there the environment de
     CESSPOOL_SETTINGS_PAGE=1   offer the form on /about/ and let <data>/settings.json override the
                                environment; anything else leaves both out
 
-<data>/settings.json: {"backfill": true|false, "max_gb": one of MAX_GB_CHOICES}. tools/settings_server.py
+<data>/settings.json: {"backfill": true|false, "max_gb": one of MAX_GB_CHOICES, "mempool": true|false}. tools/settings_server.py
 writes it, from the form; cesspool/local.py reads it at the start of every update, so a change takes
 effect within a minute. Standard library only, and no import of the rest of the package.
 """
 import json, os
 
 MAX_GB_CHOICES = (10, 25, 50, 100, 250, 500, 0)  # 0: no limit
-KEYS = ("backfill", "max_gb")
+KEYS = ("backfill", "max_gb", "mempool")
 
 
 def enabled():
@@ -31,6 +31,8 @@ def valid(doc):
         out["backfill"] = doc["backfill"]
     if type(doc.get("max_gb")) is int and doc["max_gb"] in MAX_GB_CHOICES:
         out["max_gb"] = doc["max_gb"]
+    if isinstance(doc.get("mempool"), bool):
+        out["mempool"] = doc["mempool"]
     return out
 
 

@@ -12,7 +12,7 @@ other chain never mixes two chains' blocks, and pointing it back picks up where 
 
 serve.py [--data /data]
 """
-import argparse, json, os, signal, subprocess, sys, time
+import argparse, json, os, signal, subprocess, sys, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -22,6 +22,12 @@ UPDATE = os.path.join(ROOT, "tools", "update.py")
 WATCH = "57"  # seconds one update.py keeps watching the tip before this starts a fresh one
 child = None
 last_said = None
+watcher = None  # tools/mempool.py: (process, the chain and the site directory it was started for)
+watcher_started = 0
+watch_args = None  # what the main loop last said the watcher should run for
+watch_lock = threading.Lock()
+checker = None  # tools/preview_server.py: (process, chain)
+checker_started = 0
 
 
 def say(text):
@@ -80,13 +86,96 @@ def run(args, env):
     return code, last
 
 
-def stop(*_):
-    if child is not None:
-        child.terminate()
+def stop_watcher():
+    global watcher
+    if watcher is not None:
+        proc = watcher[0]
+        proc.terminate()
         try:
-            child.wait(timeout=20)
+            proc.wait(timeout=20)
         except subprocess.TimeoutExpired:
-            child.kill()
+            proc.kill()
+            proc.wait()
+        watcher = None
+
+
+def keep_watcher(env, out, chain):
+    """Run the mempool watcher for this chain while it is turned on. The main loop calls this once it
+    knows the chain; a thread (supervise) calls it again every few seconds with what it was last told,
+    so a watcher that exits starts again, and a change in the settings takes effect, even while an
+    update or a rebuild runs."""
+    global watch_args
+    with watch_lock:
+        watch_args = (env, out, chain)
+        _keep(env, out, chain)
+
+
+def _keep(env, out, chain):
+    keep_checker(env, chain)
+    global watcher, watcher_started
+    from cesspool import mempool
+    on = local.mempool_on()
+    if watcher is not None and (watcher[1] != chain or not on):
+        old_out = watcher[2]
+        stop_watcher()
+        mempool.clear(old_out)  # what it wrote is the other chain's, or is no longer wanted
+    if not on:
+        mempool.clear(out)
+        return
+    if watcher is not None and watcher[0].poll() is not None:
+        if time.time() - watcher_started < 30:
+            return  # one that keeps exiting is started again twice a minute at most
+        say(f"The mempool watcher stopped (exit code {watcher[0].returncode}); starting it again")
+        watcher = None
+    if watcher is None:
+        watcher_started = time.time()
+        watcher = (subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "mempool.py"), "--out", out], env=env), chain, out)
+
+
+def keep_checker(env, chain):
+    """Check a transaction's checker (tools/preview_server.py): run for the chain, started again if it exits."""
+    global checker, checker_started
+    if checker is not None and checker[1] != chain:
+        checker[0].terminate()
+        try:
+            checker[0].wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            checker[0].kill()
+            checker[0].wait()
+        checker = None
+    if checker is not None and checker[0].poll() is not None:
+        if time.time() - checker_started < 30:
+            return
+        say(f"The transaction checker stopped (exit code {checker[0].returncode}); starting it again")
+        checker = None
+    if checker is None:
+        checker_started = time.time()
+        checker = (subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "preview_server.py")], env=env), chain)
+
+
+def supervise():
+    while True:
+        time.sleep(10)
+        try:
+            with watch_lock:
+                if watch_args is not None:
+                    _keep(*watch_args)
+        except Exception as e:  # the supervisor must outlive anything; the next pass tries again
+            say(f"Could not check the mempool watcher: {e}")
+
+
+def stop(*_):
+    """Both told at once, then waited for, so neither waits on the other within the platform's grace."""
+    watch_lock.acquire(timeout=5)  # held to the end: the supervisor starts no new watcher; never waits for ever in a signal handler
+    procs = [p for p in (watcher[0] if watcher else None, checker[0] if checker else None, child) if p is not None]
+    for p in procs:
+        p.terminate()
+    end = time.time() + 20
+    for p in procs:
+        try:
+            p.wait(timeout=max(0.1, end - time.time()))
+        except subprocess.TimeoutExpired:
+            p.kill()
     sys.exit(0)
 
 
@@ -101,10 +190,12 @@ def main():
     ap.add_argument("--data", default=os.environ.get("CESSPOOL_DATA", "/data"))
     a = ap.parse_args()
     data = a.data
+    os.environ["CESSPOOL_DATA"] = data  # where cesspool/settings.py looks for the site's settings
     os.makedirs(data, exist_ok=True)
     os.umask(0o022)  # the web server reads what this writes, as another user on some platforms
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    threading.Thread(target=supervise, daemon=True).start()
     wait, was = 0, None
     while True:
         # The node first: reachable, done syncing, and past the block that tells the chains apart.
@@ -135,6 +226,7 @@ def main():
         point(data, chain)
         env = dict(os.environ, CESSPOOL_HOME=home, CESSPOOL_CHAIN=chain, PLUMB_CHECK_CHAIN=chain, CESSPOOL_DATA=data)
         carry_on(data, chain)
+        keep_watcher(env, out, chain)
 
         # "Rebuild Site" leaves this file: render every page again from the stored records.
         flag = os.path.join(data, "rebuild")

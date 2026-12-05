@@ -48,6 +48,16 @@ class Chain:
         self.prune, self.ibd, self.header_bytes, self.fork_hash = prune, ibd, header_bytes, fork_hash
         self.replaced = {}   # height -> hash, for a reorg the tests stage
         self.calls = []      # every method asked for, in order
+        # The mempool: txid -> getrawtransaction's object (no prevouts, no fee, as a node gives it), and
+        # the getmempoolentry fields; the UTXO set gettxout answers from; what getblocktemplate returns.
+        self.mempool, self.entries, self.utxo = {}, {}, {}
+        self.mempool_seq = 0
+        self.mempool_loaded = True
+        self.refuse = {}       # txid -> the reject-reason testmempoolaccept gives
+        self.template = None   # a list of txids, or None for "the whole mempool by fee rate"
+        self.template_error = None
+        self.subversion = "/Satoshi:29.5.1/Knots:20260508/"
+        self.minfee = 0.00001
         self.by_hash = {b["hash"]: b for b in self.blocks.values()}
         self.txs = {}        # txid -> raw hex, for everything a stored block holds
         self.spent = {}      # txid -> {vout: prevout}, for everything a stored block spends
@@ -121,7 +131,122 @@ class Chain:
             if s is None:
                 raise RpcFault(-22, "unknown script")
             return s
+        if method == "getmempoolinfo":
+            return {"loaded": self.mempool_loaded, "size": len(self.mempool), "bytes": sum(e["vsize"] for e in self.entries.values()),
+                    "usage": 1000 * len(self.mempool), "maxmempool": 300000000, "mempoolminfee": self.minfee}
+        if method == "getrawmempool":
+            ids = list(self.mempool)
+            if len(params) > 1 and params[1]:
+                return {"txids": ids, "mempool_sequence": self.mempool_seq}
+            return ids
+        if method == "getmempoolentry":
+            if params[0] not in self.entries:
+                raise RpcFault(-5, "Transaction not in mempool")
+            return self.entries[params[0]]
+        if method == "getrawtransaction":
+            t = self.mempool.get(params[0])
+            if t is None:
+                raise RpcFault(-5, "No such mempool or blockchain transaction. Use gettransaction for wallet transactions.")
+            return json.loads(json.dumps(t)) if (len(params) > 1 and params[1]) else t["hex"]
+        if method == "gettxout":
+            if len(params) > 2 and params[2] and any(v.get("txid") == params[0] and v.get("vout") == params[1]
+                                                    for t in self.mempool.values() for v in t["vin"]):
+                return None  # with the mempool counted, a coin a waiting transaction spends is spent
+            o = self.utxo.get(f"{params[0]}:{params[1]}")
+            if o is None and len(params) > 2 and params[2] and params[0] in self.mempool:  # include the mempool
+                outs = self.mempool[params[0]]["vout"]
+                o = outs[params[1]] if params[1] < len(outs) else None
+                o = o and {"value": o["value"], "scriptPubKey": o["scriptPubKey"]}
+            return json.loads(json.dumps(o)) if o else None
+        if method == "testmempoolaccept":
+            out = []
+            for hx in params[0]:
+                t = self.decoded().get(hx)
+                if t is None:
+                    out.append({"txid": "", "allowed": False, "reject-reason": "TX decode failed"})
+                elif t["txid"] in self.mempool:
+                    out.append({"txid": t["txid"], "allowed": False, "reject-reason": "txn-already-in-mempool"})
+                elif t["txid"] in self.refuse:
+                    out.append({"txid": t["txid"], "allowed": False, "reject-reason": self.refuse[t["txid"]]})
+                else:
+                    out.append({"txid": t["txid"], "allowed": True, "vsize": t["vsize"], "fees": {"base": 0.00001}})
+            return out
+        if method == "getblocktemplate":
+            if self.template_error:
+                raise RpcFault(-8, self.template_error)
+            ids = self.template if self.template is not None else sorted(self.mempool, key=lambda t: -self.entries[t]["fees"]["base"] / self.entries[t]["vsize"])
+            return {"height": self.tip + 1, "previousblockhash": self.hash_at(self.tip), "weightlimit": 4000000, "transactions": [{"txid": t, "weight": self.entries[t]["weight"],
+                                                                                     "fee": round(self.entries[t]["fees"]["base"] * 1e8)} for t in ids if t in self.mempool]}
+        if method == "estimatesmartfee":
+            return {"feerate": 0.00002, "blocks": params[0]}
+        if method == "getnetworkinfo":
+            return {"subversion": self.subversion}
         raise RpcFault(-32601, "Method not found")
+
+    # The mempool, for the tests.
+
+    def add_mempool(self, txs, time0=1800000000):
+        """Put REST-shaped transactions (a stored block's, prevouts and fees included) in the mempool. A
+        parent among them is a waiting parent; any other prevout goes in the UTXO set."""
+        ids = {t["txid"] for t in txs}
+        for i, t in enumerate(txs):
+            for v in t["vin"]:
+                if "coinbase" not in v and v["txid"] not in ids and v["txid"] not in self.mempool:
+                    self.utxo[f'{v["txid"]}:{v["vout"]}'] = json.loads(json.dumps(v["prevout"]))
+            bare = json.loads(json.dumps(t))
+            bare.pop("fee", None)
+            for v in bare["vin"]:
+                v.pop("prevout", None)
+            self.mempool[t["txid"]] = bare
+            fee = t.get("fee", 0)
+            self.entries[t["txid"]] = {"vsize": t["vsize"], "weight": t["weight"], "time": time0 + i, "fees": {"base": fee, "modified": fee},
+                                       "depends": sorted({v["txid"] for v in t["vin"] if "coinbase" not in v and (v["txid"] in ids or v["txid"] in self.mempool) and v["txid"] != t["txid"]}),
+                                       "bip125-replaceable": True}
+        self.recount()
+        self.mempool_seq += 1
+
+    def recount(self):
+        """Ancestor and descendant fee, size and count, as the node keeps them."""
+        def kin(t, up):
+            seen, todo = set(), [t]
+            while todo:
+                x = todo.pop()
+                nxt = self.entries[x]["depends"] if up else kids.get(x, ())
+                for p in nxt:
+                    if p in self.entries and p not in seen:
+                        seen.add(p)
+                        todo.append(p)
+            return seen
+        for e in self.entries.values():
+            e["depends"] = [p for p in e["depends"] if p in self.entries]
+        kids = {}
+        for t, e in self.entries.items():
+            for p in e["depends"]:
+                kids.setdefault(p, []).append(t)
+        for t, e in self.entries.items():
+            a, d = kin(t, True), kin(t, False)
+            e["ancestorcount"] = 1 + len(a)
+            e["ancestorsize"] = e["vsize"] + sum(self.entries[p]["vsize"] for p in a)
+            e["fees"]["ancestor"] = round(e["fees"]["base"] + sum(self.entries[p]["fees"]["base"] for p in a), 8)
+            e["descendantcount"] = 1 + len(d)
+            e["descendantsize"] = e["vsize"] + sum(self.entries[p]["vsize"] for p in d)
+            e["fees"]["descendant"] = round(e["fees"]["base"] + sum(self.entries[p]["fees"]["base"] for p in d), 8)
+
+    def remove_mempool(self, txids):
+        for t in txids:
+            self.mempool.pop(t, None)
+            self.entries.pop(t, None)
+        self.recount()
+        self.mempool_seq += 1
+
+    def mine(self, block, leave=True):
+        """A new block at the tip holding `block`'s transactions: they leave the mempool, unless `leave`
+        is False (the node has not taken them out yet when asked)."""
+        self.blocks[block["height"]] = block
+        self.by_hash[block["hash"]] = block
+        self.tip = block["height"]
+        if leave:
+            self.remove_mempool([t["txid"] for t in block["tx"]])
 
     def decoded(self):
         """{raw hex: what decoderawtransaction says}: the stored transaction without what getblock adds."""

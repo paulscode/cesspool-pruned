@@ -33,6 +33,8 @@
         if (parseInt(v, 10) >= 961640) { location.href = "/block/" + parseInt(v, 10) + "/"; return; }
         msg = "cesspool covers blocks from 961640 on.";
       } else if (/^[0-9a-fA-F]{64}$/.test(v)) { location.href = "/tx/" + v.toLowerCase(); return; }
+      // Cesspool Pruned: a whole transaction, in hex or as a PSBT, goes to Check a transaction, in the fragment (never sent anywhere)
+      else if (/^0[1-3]000000[0-9a-fA-F]{100,}$/.test(v) || /^70736274ff[0-9a-fA-F]+$/i.test(v) || /^cHNidP/.test(v)) { location.href = "/tx/preview/#" + v; return; }
       else if (isAddress(v)) { location.href = "/address/#" + encodeURIComponent(v); return; }
       else if (v) { location.href = "/found/#" + encodeURIComponent(v); return; }
       else msg = "Enter a block height, a transaction id, an address, a pool name or a coinbase tag.";
@@ -103,6 +105,7 @@
 
   // Transaction page: /tx/<txid>, /tx/?<txid> or /tx/?<height>:<index>. Everything is built with
   // createElement, text nodes and attributes; no transaction data is ever parsed as HTML.
+  window.CesspoolRender = render;  // Cesspool Pruned: the transaction renderer, for static/preview.js
   var txapp = document.getElementById("txapp");
   if (txapp) txPage(txapp);
   var foundapp = document.getElementById("foundapp");
@@ -175,7 +178,7 @@
         return h ? { h: h } : null;
       });
     }).then(function (where) {
-      if (!where) return notFound(out, q);
+      if (!where) return waiting(out, q, cat, app);
       return getJSON("/d/b/" + where.h + ".json").then(function (b) {
         if (!b && m) { out.textContent = ""; out.appendChild(el("p", { text: "There is no block " + where.h + " " + SINCE + "." })); return; }
         if (!b) return notFound(out, q);
@@ -197,6 +200,20 @@
         render(out, tx, b, cat, app.getAttribute("data-plumb"));
       });
     }).catch(function () { out.textContent = "Could not load the transaction. Try again in a minute."; });
+  }
+
+  // Cesspool Pruned: a transaction no graded block has may be waiting in the node's mempool, which
+  // static/mempool.js reads; it follows the transaction from there, into a block or out of the mempool.
+  function waiting(out, q, cat, app) {
+    // mempool.js is deferred after this script and may not have run yet: then wait for the page's load
+    var go = function () {
+      if (!window.CesspoolMempool) {
+        if (document.readyState !== "complete") return window.addEventListener("load", go, { once: true });
+        return notFound(out, q);
+      }
+      window.CesspoolMempool.tx({ out: out, q: q, cat: cat, app: app, plumb: app.getAttribute("data-plumb"), render: render, notFound: notFound });
+    };
+    go();
   }
 
   function notFound(out, q) {

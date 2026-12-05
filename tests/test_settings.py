@@ -46,7 +46,18 @@ class StoreTests(unittest.TestCase):
             local = ns.module("local")
             self.assertTrue(local.BACKFILL)
             self.assertEqual(local.MAX_BYTES, 100 * 2**30)
-            self.assertEqual(local.status()["settings"], {"backfill": True, "max_gb": 100})
+            self.assertEqual(local.status()["settings"], {"backfill": True, "max_gb": 100, "mempool": True})
+
+    def test_the_mempool_switch(self):
+        with support.cesspool({"CESSPOOL_MEMPOOL": "0"}) as ns:
+            self.assertFalse(ns.module("local").mempool_on())     # no page: the environment
+        with support.cesspool({"CESSPOOL_SETTINGS_PAGE": "1"}) as ns:
+            local = ns.module("local")
+            self.assertTrue(local.mempool_on())                   # on by default
+            ns.module("settings").write({"mempool": False})
+            self.assertFalse(local.mempool_on())                  # read afresh: no restart needed
+            self.assertIsNone(local.status()["mempool"])
+            self.assertEqual(ns.module("settings").valid({"mempool": "no"}), {})
 
 
 class ServerTests(unittest.TestCase):

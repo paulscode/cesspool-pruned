@@ -36,3 +36,53 @@ h1 .lnsw { width: .5em; height: .5em; vertical-align: .12em; }
 .settingsform select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 5px 8px; font: inherit; }
 .settingsform .btn { border: 0; cursor: pointer; font: inherit; }
 .settingsout.bad { color: var(--miss); }
+
+/* The mempool (static/mempool.js): projected jars beside the mined ones, the holding tank, a projected
+   block, and a transaction that is waiting. */
+.strip .mprow { display: contents; }
+.mpdiv { flex: 0 0 auto; width: 0; border-left: 2px dashed var(--line); margin: 6px 4px 34px; align-self: stretch; }
+.mpjar .h { color: var(--muted); }
+.mpmore { flex: 0 0 auto; align-self: center; white-space: nowrap; }
+.mpline { margin: -8px 0 16px; }
+.stamp.proj { border-style: dashed; border-width: 2px; opacity: .8; }
+.mpnext { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
+.mpnext > div:nth-child(2) { flex: 1 1 320px; }
+.mpnext .cube { width: 96px; }
+.mpnext .cube svg { width: 96px; height: 99px; }
+.tile.mpmake { grid-column: span 2; }
+@media (max-width: 600px) { .tile.mpmake { grid-column: auto; } }
+.tile .v .mpmix { margin: 12px 0 8px; height: 16px; }
+.mpbanner { border: 1px solid var(--line); border-left: 5px solid var(--water); background: var(--panel); border-radius: 8px; padding: 12px 16px; margin: 14px 0; transition: opacity 1.5s; }
+.mpbanner.left { border-left-color: var(--miss); }
+.mpbanner.fade { opacity: .6; }
+.dis.waiting { border-left-style: dashed; }
+.dis.gone { opacity: .6; }
+.mpbox { margin: 4px 0 10px; }
+.mpeta { margin: 8px 0; }
+.mpeta a { margin-left: 4px; }
+.mppolicy code { font-size: .78rem; }
+#mpmap { width: 100%; height: 420px; display: block; }
+@media (max-width: 600px) { #mpmap { height: 300px; } }
+.mpsew { margin-top: 22px; }
+.mpsew summary { cursor: pointer; }
+.mpsew td.pass { color: var(--miss); font-weight: 600; }
+.mpsew td.stop { color: var(--ok); font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { .mpbanner { transition: none; } }
+.txout p code { word-break: break-all; }
+.mpstale { border: 1px dashed var(--miss); border-radius: 6px; padding: 8px 12px; margin: 12px 0 0; }
+.mphhead { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+.mphist { margin: 4px 0; }
+.mphist svg { display: block; width: 100%; height: auto; }
+.mphist .tip { min-width: 200px; }
+.mpkey { display: inline-block; width: 12px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+.mpfilt { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 8px 0 4px; }
+.mpfilt .tabs { margin: 0; }
+.mpfam h4, .mpbox h4 { margin: 14px 0 6px; font-size: .78rem; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; font-weight: 500; }
+.mpfam tr.me td, .mptime li.me { font-weight: 600; }
+.mptime { margin: 4px 0 10px; padding-left: 22px; font-size: .88rem; }
+.mptime li { margin: 3px 0; }
+.pvform textarea { width: 100%; box-sizing: border-box; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font-size: .8rem; word-break: break-all; }
+.pvnode { border: 1px solid var(--line); border-left: 5px solid var(--faint); background: var(--panel); border-radius: 8px; padding: 10px 16px; margin: 14px 0; }
+.pvnode.yes { border-left-color: var(--ok); }
+.pvnode.no { border-left-color: var(--miss); }
+.pvnode p { margin: 6px 0; }

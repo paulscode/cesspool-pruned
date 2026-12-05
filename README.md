@@ -15,6 +15,10 @@ What this fork changes:
   the node which one it is on (the hash of block 961640 tells them apart) and keeps each chain's
   blocks and pages apart. On the SHA256 chain it also shows what Bitcoin Core's defaults would do
   with each transaction, which the engine has always computed.
+- **It follows the node's mempool**: every waiting transaction graded as it arrives, the blocks the
+  node would make (the next one being its own template, graded), a transaction page that follows a
+  transaction from the mempool into a block, a block audit against the node's template, and a page
+  that checks a transaction before it is sent. See [Mempool](#mempool).
 - **It reads a Lightning node**, when you have one: the public channel graph, joined to the graded
   blocks. See [Lightning](#lightning).
 - **It makes no outbound requests.** The pool list and the fonts ship with the image.
@@ -57,7 +61,11 @@ Environment variables of the updater. Only the first is required.
 | `CESSPOOL_MIN_FREE_MB` | stop storing blocks when the disk has less than this free | `2048` |
 | `CESSPOOL_SITE` | the site's own address, for share links and the feed | empty: relative links |
 | `CESSPOOL_OG` | `1` to draw share images | `0` |
-| `CESSPOOL_SETTINGS_PAGE` | `1` to put backfill and the disk limit in a form on `/about/`, for platforms with no settings form (Umbrel). The web process then needs `/data` writable, for `settings.json` alone, and the choice saved there wins over the two variables above | off |
+| `CESSPOOL_SETTINGS_PAGE` | `1` to put backfill, the disk limit and the mempool in a form on `/about/`, for platforms with no settings form (Umbrel). The web process then needs `/data` writable, for `settings.json` alone, and the choice saved there wins over the two variables above | off |
+| `CESSPOOL_MEMPOOL` | `0` to leave the mempool alone (the settings form's choice wins where there is one) | `1` |
+| `CESSPOOL_MEMPOOL_MAX_TX` | waiting transactions graded at once; the rest are listed, not graded | `50000` |
+| `CESSPOOL_PREVIEW_BIND`, `CESSPOOL_PREVIEW_PORT` | where the transaction checker listens, in the updater | `127.0.0.1`, `8082` |
+| `CESSPOOL_PREVIEW_UPSTREAM` | of the **web** process: where nginx finds the checker, when the two do not share loopback | `127.0.0.1:8082` |
 | `CESSPOOL_LN_BACKEND` | `lnd`, `cln`, `auto`, or empty | empty: no Lightning pages |
 | `CESSPOOL_LND_REST_URL`, `CESSPOOL_LND_TLS_CERT`, `CESSPOOL_LND_MACAROON` | LND, or Lightning Fork, which is LND | |
 | `CESSPOOL_CLN_SOCKET` | Core Lightning's `lightning-rpc` | |
@@ -72,6 +80,7 @@ Everything is under `/data`, one set of directories for each chain:
     /data/<chain>/raw/      each block as the node gave it, with the coins it spends (gzipped JSON)
     /data/<chain>/blocks/   one record a block; txd/ one record a transaction
     /data/<chain>/ln/       the Lightning graph, when one is read
+    /data/<chain>/mempool-state.json   the mempool's history chart and recent replacements
     /data/www/<chain>/      the rendered site; /data/www/current links to the chain being graded
     /data/status.json       where things stand
 
@@ -99,6 +108,30 @@ prune height: both the block and its record of the coins the block spent are gon
   some older block that the Electrum server in turn fetches from peers;
 - what neither can supply is a gap, and `/about/` says which blocks and why.
 
+## Mempool
+
+A third process in the updater, `tools/mempool.py`, asks the node every two seconds what is waiting
+(`getrawmempool` with its sequence number), grades what is new with the same engine and classifier as
+a block, and writes what the pages read under `/d/m/`: nothing a visitor does makes it ask the node
+anything. The pages:
+
+- `/mempool/`, "The holding tank": the projected blocks as jars filling, what waits by grade, fee
+  levels, the node's own next block (`getblocktemplate`) graded as a mined block is, what each policy
+  would relay, a history chart, the latest arrivals and replacements, with filters by grade and kind;
+- `/mempool-block/<n>`: a projected block's map, as a block page's;
+- `/tx/<txid>` for a transaction not in a graded block: Waiting, with its place in line, its
+  unconfirmed relatives and replacements, then Mined (in place), Replaced, Left, or Not found;
+- on each block page, an audit: what the miner added that the node's template from just before did
+  not have, whether the node had it at all, and what it left out;
+- `/tx/preview/`, "Check a transaction": paste a signed transaction or PSBT, and it is graded and
+  put to the node's `testmempoolaccept`. This is the one request that reaches the node: it goes to
+  `tools/preview_server.py` in the updater, one at a time, and nothing is broadcast or kept.
+
+It works the same on both chains and on a pruned node. Grading follows cesspool's standards whatever
+the node's own policy is, so a Knots or Plumb node's next block can still show sewage. Up to
+`CESSPOOL_MEMPOOL_MAX_TX` transactions are graded at once, the best-paying first; the rest are listed
+with the node's figures.
+
 ## Lightning
 
 With a Lightning node set, the site gains `/lightning/`: nodes, channels and capacity as that node
@@ -121,8 +154,11 @@ merging upstream stays cheap:
     cesspool/rpc.py         the JSON-RPC client
     cesspool/backfill.py    rebuilding pruned blocks; cesspool/electrum.py is its Electrum client
     cesspool/lightning.py   the Lightning graph and closes; cesspool/pages_ln.py draws its pages
-    static/local.css, static/lightning.js
-    tools/serve.py          the updater process: waits for the node, finds the chain, runs update.py
+    cesspool/mempool.py     the mempool: grading what waits, projected blocks, audits; pages_mp.py its pages
+    cesspool/preview.py     Check a transaction; tools/preview_server.py answers for it
+    static/local.css, static/lightning.js, static/mempool.js, static/audit.js, static/preview.js
+    tools/serve.py          the updater process: waits for the node, finds the chain, runs update.py,
+                            and keeps the mempool watcher (tools/mempool.py) and the checker running
     tools/since.py          rewrites "since the fork" into calls; run it again after merging upstream
     docker/                 the image, nginx, the pool lists
     tests/                  python3 -m unittest discover -s tests

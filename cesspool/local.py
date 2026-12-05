@@ -460,13 +460,24 @@ def status(cov=None, **extra):
            "blocks": cov.get("blocks", 0), "gaps": len(cov.get("gaps") or []), "remaining": cov.get("remaining"), "coming": cov.get("coming"),
            "filling": bool(cov.get("filling")), "source": cov.get("source"), "blocked": cov.get("blocked"),
            "pruned": cov.get("pruned"), "pruneheight": cov.get("pruneheight"), "backfill": cov.get("backfill"), "regrade": cov.get("regrade", 0),
-           "bytes": cov.get("bytes"), "settings": {"backfill": BACKFILL, "max_gb": MAX_BYTES // 2**30},
-           "updated": int(time.time())}
+           "bytes": cov.get("bytes"), "settings": {"backfill": BACKFILL, "max_gb": MAX_BYTES // 2**30, "mempool": mempool_on()},
+           "mempool": mempool_status(), "updated": int(time.time())}
     doc.update(extra)
     doc.setdefault("state", "grading" if doc["blocks"] else "starting")
     doc.setdefault("message", describe(doc))
     write_status(doc)
     return doc
+
+
+def mempool_status():
+    """What the mempool watcher (tools/mempool.py) last said, or None when it is off or has said nothing."""
+    if not mempool_on():
+        return None
+    try:
+        with open(f"{HOME}/mempool.json") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
 
 
 def write_status(doc):
@@ -862,6 +873,12 @@ and uses your connection while it runs.</p></fieldset>
 after that the oldest block is deleted as each new one arrives. A block takes about 0.6 MB on the BLAKE2b chain and about 8 MB on
 the SHA256 chain. Lowering the limit deletes the oldest blocks at once, and on a pruned node they cannot be graded again
 unless they are rebuilt as above. {usage}</p></fieldset>
+<fieldset><legend>Mempool</legend>
+<label><input type="radio" name="mempool" value="1"{" checked" if mempool_on() else ""}> On</label>
+<label><input type="radio" name="mempool" value="0"{"" if mempool_on() else " checked"}> Off</label>
+<p class="small muted">Follow your node's mempool: what is waiting to be mined, graded as it arrives, the blocks it would make, and
+the <a href="/mempool/">holding tank</a> page. It reads your node every two seconds and uses a little CPU for each new transaction.
+Off removes the mempool's files, the block audits among them; the rest of the site is unchanged.</p></fieldset>
 <p><button class="btn" type="submit">Save</button> <span class="settingsout small" aria-live="polite"></span></p>
 <noscript><p class="small muted">Changing these needs JavaScript.</p></noscript>
 </form>'''
@@ -881,8 +898,10 @@ def not_found_html():
 
 # ---------------------------------------------------------------- pieces of pages
 
-STATIC = ("local.css", "lightning.js", "settings.js")  # this fork's own static files, beside upstream's
-STILL_PAGES = ("/lightning/node/", "/lightning/channel/")  # pages site.js fills in, which do not reload on a new block
+STATIC = ("local.css", "lightning.js", "settings.js", "mempool.js", "preview.js", "audit.js")  # this fork's own static files, beside upstream's
+# pages a script fills in, which do not reload on a new block: the mempool pages follow it in place
+STILL_PAGES = ("/lightning/node/", "/lightning/channel/", "/mempool/", "/mempool-block/", "/tx/preview/")
+MEMPOOL_PAGES = ("/", "/tx/", "/mempool/", "/mempool-block/")  # the pages static/mempool.js has something to do on
 MEASURED_ELSEWHERE = " That count is cesspool.lol&#39;s, taken on the BLAKE2b chain; this install did not make it."
 
 
@@ -908,9 +927,19 @@ def from_first():
     return "From the fork" if s <= FORK else f"From block {s}"
 
 
+def mempool_on():
+    """Whether the mempool watcher runs: the site's settings form, else CESSPOOL_MEMPOOL, on by default.
+    Read afresh each time, since the form can change it while everything runs."""
+    chosen = settings.read()
+    return chosen["mempool"] if "mempool" in chosen else _flag("CESSPOOL_MEMPOOL", True)
+
+
 def nav(items):
-    """The header's links, with Lightning before About when this install reads a Lightning node."""
+    """The header's links: Mempool after Blocks, and Lightning before About when this install reads a
+    Lightning node. Mempool is there whether the watcher runs or not; its page says when it is off."""
     from . import lightning
+    at = next((i + 1 for i, x in enumerate(items) if x[0] == "blocks"), 0)
+    items = items[:at] + [("mempool", "/mempool/", "Mempool")] + items[at:]
     if not lightning.shown():
         return items
     at = next((i for i, x in enumerate(items) if x[0] == "about"), len(items))
@@ -922,6 +951,12 @@ def scripts(path, v):
     has Lightning pages now: a block page is drawn once and kept, and Lightning can be set up or
     taken away afterwards. The script asks /d/features.json which it is."""
     tags = f'<script src="/static/lightning.js?v={v}" defer></script>'
+    if path in MEMPOOL_PAGES:
+        tags += f'<script src="/static/mempool.js?v={v}" defer></script>'
+    if path.startswith(("/block/", "/pool/")) or path == "/past-defaults/":  # the block audits (static/audit.js)
+        tags += f'<script src="/static/audit.js?v={v}" defer></script>'
+    if path == "/tx/preview/":
+        tags += f'<script src="/static/preview.js?v={v}" defer></script>'
     if path == "/about/" and settings.enabled():
         tags += f'<script src="/static/settings.js?v={v}" defer></script>'
     return tags
@@ -929,8 +964,10 @@ def scripts(path, v):
 
 def end_build(out, idx, tip, page):
     """Pages of this fork's own, written at the end of every build."""
-    from . import lightning
+    from . import lightning, pages_mp
     lightning.publish(out, idx, tip, page)
+    from .site import PLUMB_NAME
+    pages_mp.write_all(out, tip, page, PLUMB_NAME)
 
 
 def measured_note(lo, hi):
@@ -969,7 +1006,7 @@ def privacy_html():
 <h2>What your browser loads</h2>
 <ul><li>Every script, font and image comes from this install. Nothing loads from other sites.</li>
 <li>It sets no cookies and runs no analytics.</li>
-<li>Some pages check for a new block every 10 seconds while they are on screen.</li>
+<li>Some pages check for a new block every 10 seconds while they are on screen; the mempool pages, the home page and a transaction page that is not in a block yet check this install's copy of your node's mempool every few seconds.</li>
 <li>What you paste into <a href="/check/">Check Node</a> never leaves your browser.</li>
 <li>Your browser keeps two notes for this site: the tab you last picked, and the last block a page reloaded for.</li>
 <li>Links to other sites, such as cesspool.lol, reorg.watch and GitHub, leave this one, and those sites have their own policies.</li></ul>
