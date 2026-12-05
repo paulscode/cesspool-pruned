@@ -6,7 +6,7 @@ tools/preview_server.py answers POST /tx/preview/check with check()'s result, on
 """
 import base64, binascii, re
 
-from . import mempool, process, rpc
+from . import mempool, rpc
 
 MAX_HEX = 2 * 400_000          # no standard transaction is larger than 400 kB; its weight is checked after decoding
 MAX_WEIGHT = 400_000           # the most a node relays
@@ -113,7 +113,7 @@ def check(node, text):
     if fee < 0:
         raise Refused("Its outputs add up to more than the coins it spends, so no node would accept it.")
     t["fee"] = fee / 1e8
-    rows = process.run_checker([t], timeout=60)
+    rows = mempool.run_checker([t], timeout=60)
     rec, tier, spam, k = mempool.grade_one(t, rows.get(t["txid"]))
     if rec.get("e"):
         tier = -1

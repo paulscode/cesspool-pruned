@@ -181,3 +181,20 @@ class PlanTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GraderTests(unittest.TestCase):
+    def test_the_grader_fingerprint_moves_only_on_purpose(self):
+        """local.grader() fingerprints the code that grades. When it changes, every install grades its
+        whole stored history again on update: hours, or weeks of blocks on the SHA256 chain. So a change
+        to classify.py, process.py, txdetail.py or the engine's source must be one that changes grades;
+        anything else (a timeout, a helper) belongs in another file. When grading changes on purpose,
+        set the new value here."""
+        with support.cesspool() as ns:
+            local = ns.module("local")
+            keep = os.environ.pop("PLUMB_TAG", None)
+            try:
+                self.assertEqual(local.grader(), "2f2781dbc82fd833")
+            finally:
+                if keep is not None:
+                    os.environ["PLUMB_TAG"] = keep

@@ -24,9 +24,8 @@ def load_raw(h):
         return json.load(f)
 
 
-def run_checker(txs, timeout=None):
-    """plumb-check rows keyed by txid, one test_bitcoin run for all txs given. A run past `timeout`
-    seconds fails as a failed run does."""
+def run_checker(txs):
+    """plumb-check rows keyed by txid, one test_bitcoin run for all txs given."""
     with tempfile.TemporaryDirectory(dir=HOME) as d:
         inp, out = f"{d}/in.txt", f"{d}/out.txt"
         with open(inp, "w") as f:
@@ -34,11 +33,8 @@ def run_checker(txs, timeout=None):
                 prev = ",".join(f'{v["prevout"]["scriptPubKey"]["hex"]}:{sats(v["prevout"]["value"])}' for v in t["vin"])
                 f.write(f'{t["txid"]} {t["hex"]} {prev}\n')
         env = dict(os.environ, PLUMB_CHECK_IN=inp, PLUMB_CHECK_OUT=out)
-        try:
-            r = subprocess.run([CHECKER, "--run_test=plumb_check_tests", "--log_level=error"], env=env,
-                               capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(f"plumb-check took more than {timeout} s")
+        r = subprocess.run([CHECKER, "--run_test=plumb_check_tests", "--log_level=error"], env=env,
+                           capture_output=True, text=True)
         if r.returncode:
             raise RuntimeError(f"plumb-check failed: {r.stdout[-2000:]} {r.stderr[-2000:]}")
         rows = {}

@@ -28,7 +28,7 @@ class Harness:
         rpc = ns.module("rpc")
         if not engine:
             rows = support.rows(name)
-            ns.module("process").run_checker = lambda txs, timeout=None: {t["txid"]: rows[t["txid"]] for t in txs if t["txid"] in rows}
+            ns.module("mempool").run_checker = lambda txs, timeout=None: {t["txid"]: rows[t["txid"]] for t in txs if t["txid"] in rows}
         self.tank = self.mempool.Tank(rpc.Client(self.node.url, "a", "b"), ns.out, chain)
 
     def turn(self):
@@ -312,7 +312,7 @@ class TroubleTests(unittest.TestCase):
                 newcomer = support.block("sha256-975450-cut")["tx"][1]
                 hn.chain.remove_mempool([victim])
                 hn.chain.add_mempool([newcomer])
-                proc = ns.module("process")
+                proc = ns.module("mempool")
                 good = proc.run_checker
 
                 def boom(txs, timeout=None):
@@ -332,7 +332,7 @@ class TroubleTests(unittest.TestCase):
         with support.cesspool() as ns:
             hn = Harness(ns)
             try:
-                proc = ns.module("process")
+                proc = ns.module("mempool")
                 good = proc.run_checker
                 bad = sorted(hn.chain.mempool)[3]
 
@@ -512,7 +512,7 @@ class LoneFailureTests(unittest.TestCase):
             try:
                 hn.turn()
                 fresh = support.block("sha256-975450-cut")["tx"][1]
-                proc = ns.module("process")
+                proc = ns.module("mempool")
                 good = proc.run_checker
 
                 def picky(txs, timeout=None):

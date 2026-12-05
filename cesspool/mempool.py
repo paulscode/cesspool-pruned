@@ -29,7 +29,7 @@ Files under <out>/d/m/ (gzipped JSON, served as .json):
 x/ is also what a restart reads the notes back from. State: <HOME>/mempool-state.json keeps the history
 the node cannot give back (M2).
 """
-import collections, gzip, heapq, itertools, json, math, os, re, shutil, statistics, time
+import collections, gzip, heapq, itertools, json, math, os, re, shutil, statistics, subprocess, tempfile, time
 
 from . import classify, local, process, rpc, txdetail
 
@@ -138,6 +138,33 @@ def grade_one(t, row):
                 "data": c["data_bytes"], "missed": c["missed"], "w": t["weight"], "vsize": t["vsize"], "size": t["size"],
                 "fee": fee, "v": {x: c["reasons"][x]["reasons"] for x in ("core", "knots", "plumb")}, **({"kp": k} if k else {}), **d}
     return rec, tier, spam, k
+
+
+def run_checker(txs, timeout=None):
+    """process.run_checker, with a time limit: plumb-check rows keyed by txid, one test_bitcoin run for
+    all txs given; a run past `timeout` seconds fails as a failed run does. A copy rather than a change
+    to process.py, because process.py is part of what local.grader() fingerprints, and a change to it
+    makes every install grade its whole history again."""
+    with tempfile.TemporaryDirectory(dir=process.HOME) as d:
+        inp, out = f"{d}/in.txt", f"{d}/out.txt"
+        with open(inp, "w") as f:
+            for t in txs:
+                prev = ",".join(f'{v["prevout"]["scriptPubKey"]["hex"]}:{sats(v["prevout"]["value"])}' for v in t["vin"])
+                f.write(f'{t["txid"]} {t["hex"]} {prev}\n')
+        env = dict(os.environ, PLUMB_CHECK_IN=inp, PLUMB_CHECK_OUT=out)
+        try:
+            r = subprocess.run([process.CHECKER, "--run_test=plumb_check_tests", "--log_level=error"], env=env,
+                               capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"plumb-check took more than {timeout} s")
+        if r.returncode:
+            raise RuntimeError(f"plumb-check failed: {r.stdout[-2000:]} {r.stderr[-2000:]}")
+        rows = {}
+        with open(out) as f:
+            for line in f:
+                row = json.loads(line)
+                rows[row["txid"]] = row
+        return rows
 
 
 def varint(b, i):
@@ -620,7 +647,7 @@ class Tank:
         engine fails on two transactions alone as well, the fault is the engine's or the machine's, not
         a transaction's, and the whole batch is left for a later turn."""
         try:
-            return process.run_checker(txs, timeout=CHECK_TIMEOUT)
+            return run_checker(txs, timeout=CHECK_TIMEOUT)
         except RuntimeError as e:
             if len(txs) == 1:
                 # one alone: the engine's fault or this transaction's. After three turns, its.
@@ -633,7 +660,7 @@ class Tank:
                 return {}
             for probe in (txs[:1], txs[-1:]):
                 try:
-                    process.run_checker(probe, timeout=CHECK_TIMEOUT)
+                    run_checker(probe, timeout=CHECK_TIMEOUT)
                     break
                 except RuntimeError:
                     continue
@@ -644,12 +671,12 @@ class Tank:
     def split(self, txs):
         if len(txs) == 1:
             try:
-                return process.run_checker(txs, timeout=CHECK_TIMEOUT)
+                return run_checker(txs, timeout=CHECK_TIMEOUT)
             except RuntimeError:
                 print(f"mempool: the policy check fails on {txs[0]['txid']}; it is shown unchecked", flush=True)
                 return {}
         try:
-            return process.run_checker(txs, timeout=CHECK_TIMEOUT)
+            return run_checker(txs, timeout=CHECK_TIMEOUT)
         except RuntimeError:
             mid = len(txs) // 2
             rows = self.split(txs[:mid])
