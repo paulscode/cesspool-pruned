@@ -4,14 +4,19 @@ one is, and the blocks it would make.
 tools/mempool.py runs this as a long-lived process beside the updater. Each turn it asks the node what
 is waiting, grades what is new with the same engine and classifier as a block, works out what has
 left and why, and from time to time projects the next blocks: the first as the node itself would build
-it (getblocktemplate), the rest by fee. What it learns goes out as static JSON under <out>/d/m/, which
+it (getblocktemplate), the rest by fee. What it learns is served as JSON under /d/m/ (below), which
 static/mempool.js reads; nothing a visitor does makes it ask the node anything.
+
+The files are kept in memory, not on disk: they change every few seconds, and a disk would take a
+write for each. The watcher serves them itself (make_server(), GET /d/m/<name>.json), and nginx passes
+/d/m/ to it. Only the block audits (audit/) are files, served by nginx: they change once a block and
+are worth keeping across a restart.
 
 Grading follows cesspool's standards whatever the node's own policy is: a Core node lets in what Knots
 refuses, and even Plumb lets some kinds through, so every waiting transaction gets the three verdicts
 and a tier, clean ones included.
 
-Files under <out>/d/m/ (gzipped JSON, served as .json):
+What is served under /d/m/ (gzipped JSON):
 
   tip.json        {"seq", "t", "n", "vsize", "blocks", "height"}: what pages poll, written last
   summary.json    the tiles, fee levels, the projected blocks' headers, the node, the latest arrivals
@@ -22,12 +27,12 @@ Files under <out>/d/m/ (gzipped JSON, served as .json):
                   mined (kept an hour, until its block's page has it)
   h/24h.json      the history chart: [t, vsize clean, sewage, gray, not graded, count, vsize by fee band...]
   h/7d.json       a sample a minute for a day, one every ten minutes for a week (BANDS)
-  audit/<h>.json  block h against the node's template from just before it: {"h", "hash", "t", "tmpl", "blk",
+  audit/<h>.json  (on disk, <out>/d/m/audit/) block h against the node's template from just before it: {"h", "hash", "t", "tmpl", "blk",
                   "both", "added": [[txid, tier, had it]], "left": [[txid, tier]], "counts": {...}}
   audit/index.json [[h, tmpl, blk, both, added, added sewage, never had, never had sewage, left, left sewage, pool slug]]
 
-x/ is also what a restart reads the notes back from. State: <HOME>/mempool-state.json keeps the history
-the node cannot give back (M2).
+State: <HOME>/mempool-state.json keeps what the node cannot give back: the history, the recent
+replacements, and (written when the watcher stops) the notes of what left.
 """
 import collections, gzip, heapq, itertools, json, math, os, re, shutil, statistics, subprocess, tempfile, time
 
@@ -70,8 +75,8 @@ def shard(txid):
 
 class Entry:
     """What the node says about one waiting transaction (getmempoolentry), and what grading added. The
-    graded record itself is not kept here: it goes to its shard file, and is read back from there when
-    the shard is written again, so memory grows with the mempool's size, not with its records'."""
+    graded record itself is not kept here: it goes, gzipped, into its shard in the store (about half a
+    kilobyte a transaction), and is read back from there when the shard is written again."""
     __slots__ = ("txid", "vsize", "weight", "fee", "time", "anc_fee", "anc_vsize", "anc_count", "desc_fee", "desc_vsize",
                  "depends", "rbf", "graded", "tier", "spam", "kind", "inputs", "outs", "eff", "shown_eff")
 
@@ -217,10 +222,146 @@ def read_gz_list(path):
         return []
 
 
+class Store:
+    """The mempool's files, in memory: name ("summary.json", "i/0ab.json") -> gzipped JSON. A file is
+    replaced whole, in one assignment, so a reader in another thread sees the old one or the new."""
+
+    def __init__(self):
+        self.files = {}
+
+    def put(self, name, obj, text=None):
+        raw = (text if text is not None else json.dumps(obj, separators=(",", ":"))).encode()
+        self.files[name] = gzip.compress(raw, compresslevel=5, mtime=0)
+
+    def drop(self, name):
+        self.files.pop(name, None)
+
+    def get(self, name):
+        return self.files.get(name)
+
+    def read(self, name):
+        b = self.files.get(name)
+        return json.loads(gzip.decompress(b)) if b is not None else None
+
+    def names(self, prefix):
+        return [n for n in list(self.files) if n.startswith(prefix)]
+
+    def drop_prefix(self, prefix):
+        for n in self.names(prefix):
+            self.files.pop(n, None)
+
+
+def allowed_clients():
+    """Where the updater's servers listen beyond loopback (Umbrel, CESSPOOL_UPDATER_BIND=0.0.0.0), the
+    addresses they answer: CESSPOOL_UPDATER_ALLOW, the web container's, and loopback. Empty: anyone who
+    can reach the port, which on loopback is this machine's own processes."""
+    names = os.environ.get("CESSPOOL_UPDATER_ALLOW", "").replace(",", " ").split()
+    return set(names) | {"127.0.0.1", "::1"} if names else set()
+
+
+SERVE_NAME = re.compile(r"^/d/m/((?:[ibxh]/)?[0-9a-z]{1,16}\.json)$")
+
+
+def make_server(store, bind, port):
+    """An HTTP server for the store: GET /d/m/<name>.json, gzipped, nothing else. It reads memory only:
+    no request reaches the node. nginx sits in front. Beyond loopback (Umbrel: CESSPOOL_UPDATER_BIND)
+    it answers only the addresses CESSPOOL_UPDATER_ALLOW names. A 404 means there is no such file;
+    when it is too busy it answers 503, which a page takes for "try again", not for "gone"."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from urllib.parse import urlsplit
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "cesspool-mempool"
+        sys_version = ""
+        timeout = 15
+
+        def version_string(self):
+            return self.server_version
+
+        def log_message(self, fmt, *args):
+            pass  # no access log
+
+        def send(self, code, body, gz):
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            if gz:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return body
+
+        def do_GET(self):
+            m = SERVE_NAME.match(urlsplit(self.path).path)
+            b = store.get(m.group(1)) if m else None
+            body = self.send(200, b, True) if b is not None else self.send(404, b'{"error":"not found"}\n', False)
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        do_HEAD = do_GET
+
+    allowed, refused = allowed_clients(), set()
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+        request_queue_size = 1024  # a turn holds the interpreter for a moment: connections wait, not fail
+
+        def __init__(self, *a, **k):
+            self.slots = threading.BoundedSemaphore(64)
+            super().__init__(*a, **k)
+
+        def verify_request(self, request, client_address):
+            if not allowed or client_address[0] in allowed:
+                return True
+            if client_address[0] not in refused:  # said once an address, so a wrong setting is not silent
+                refused.add(client_address[0])
+                print(f"mempool: refused {client_address[0]}, which CESSPOOL_UPDATER_ALLOW does not name", flush=True)
+            return False
+
+        def handle_error(self, request, client_address):
+            pass  # a client that went away (nginx gives up on a slow answer): nothing to report
+
+        def process_request(self, request, client_address):
+            if not self.slots.acquire(blocking=False):
+                try:  # full: said so, so that nginx passes on "busy" and not "gone"
+                    body = b'{"error":"busy"}\n'
+                    request.sendall(b"HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+                                    b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
+                except OSError:
+                    pass
+                self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request, client_address)
+            except Exception:
+                self.slots.release()
+                self.shutdown_request(request)
+
+        def process_request_thread(self, request, client_address):
+            # A request is one short GET: a connection still open after this long is trickling, and goes.
+            def cut_off():
+                try:
+                    request.shutdown(2)
+                except OSError:
+                    pass
+            cut = threading.Timer(20, cut_off)
+            cut.daemon = True
+            try:
+                cut.start()
+                super().process_request_thread(request, client_address)
+            finally:
+                cut.cancel()
+                self.slots.release()
+
+    return Server((bind, port), Handler)
+
+
 class Tank:
-    def __init__(self, client, out, chain):
+    def __init__(self, client, out, chain, store=None):
         self.node, self.out, self.chain = client, out, chain
-        self.root = f"{out}/d/m"
+        self.root = f"{out}/d/m"      # on disk: the audits alone
+        self.store = store if store is not None else Store()
         self.txs = {}                 # txid -> Entry
         self.children = collections.defaultdict(set)   # txid -> waiting txids that spend it
         self.by_shard = collections.defaultdict(set)   # shard -> waiting txids in it
@@ -245,38 +386,55 @@ class Tank:
         self.replaced_of = {}         # waiting txid -> the txids it replaced
         self.gbt = None               # the node's last template: {"prev", "ids", "tiers"}
         self.audits = []              # blocks waiting to be graded here before their audit is written
-        # What an earlier run wrote describes a mempool that has moved on: the first turn writes it
-        # again. The notes of what left (x/) stay, and are this run's to keep.
-        for name in ("tip.json.gz", "summary.json.gz"):  # the pointers first, then what they point at
-            try:
-                os.remove(f"{self.root}/{name}")
-            except OSError:
-                pass
-        for d in ("i", "b"):
-            shutil.rmtree(f"{self.root}/{d}", ignore_errors=True)
+        # Files an earlier release kept on disk, all but the audits: what is served now is in memory.
+        # Its notes of what left are taken in first, once (load_state then adds the state file's).
+        xdir = f"{self.root}/x"
+        for name in os.listdir(xdir) if os.path.isdir(xdir) else ():
+            for txid, g in read_gz(f"{xdir}/{name}").items():
+                if (re.match(r"^[0-9a-f]{64}$", str(txid)) and isinstance(g, dict) and type(g.get("t")) in (int, float)
+                        and math.isfinite(g["t"]) and g.get("s") in ("mined", "replaced", "gone")):
+                    self.gone[txid] = g
+                    self.dirty_gone.add(shard(txid))
+        for name in os.listdir(self.root) if os.path.isdir(self.root) else ():
+            if name != "audit":
+                p = f"{self.root}/{name}"
+                try:
+                    shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
+                except OSError:
+                    pass  # not ours to fail over: what is served now does not come from here
         self.load_state()
+        # What was saved is served at once, before the first turn (which waits for the node).
+        if self.day:
+            self.store.put("h/24h.json", self.day)
+        if self.week:
+            self.store.put("h/7d.json", self.week)
+        self.flush_gone()
 
     # ---------------------------------------------------------------- state across restarts
 
     def load_state(self):
-        """The notes of what left, from x/ itself, and the history (M2) from the state file. A file a
-        killed run left half written goes."""
-        for dirpath, _, files in os.walk(self.root):
-            for name in files:
-                if name.endswith(".tmp"):
-                    try:
-                        os.remove(os.path.join(dirpath, name))
-                    except OSError:
-                        pass
-        xdir = f"{self.root}/x"
-        for name in sorted(os.listdir(xdir)) if os.path.isdir(xdir) else ():
-            for txid, g in read_gz(f"{xdir}/{name}").items():
-                if isinstance(g, dict) and isinstance(g.get("t"), (int, float)) and g.get("s") in ("mined", "replaced", "gone"):
-                    self.gone[txid] = g
+        """The history, the recent replacements and the notes of what left, from the state file; and an
+        audit file a killed run left half written goes."""
+        adir = f"{self.root}/audit"
+        for name in os.listdir(adir) if os.path.isdir(adir) else ():
+            if name.endswith(".tmp"):
+                try:
+                    os.remove(f"{adir}/{name}")
+                except OSError:
+                    pass
         try:
             with open(STATE) as f:
                 st = json.load(f)
             now = time.time()
+            hexid = re.compile(r"^[0-9a-f]{64}$")
+            gone = st.get("gone") or {}
+            if isinstance(gone, dict):
+                for txid, g in gone.items():
+                    if (hexid.match(str(txid)) and isinstance(g, dict) and g.get("s") in ("mined", "replaced", "gone")
+                            and type(g.get("t")) in (int, float) and math.isfinite(g["t"])
+                            and now - g["t"] < (MINED_SECONDS if g["s"] == "mined" else TOMBSTONE_SECONDS)):
+                        self.gone[txid] = g
+                        self.dirty_gone.add(shard(txid))
             h = st.get("history") or {}
 
             def good(x, span):
@@ -286,7 +444,6 @@ class Tank:
             week = [x for x in h.get("7d") or [] if good(x, 7 * 86400)]
             self.day = sorted(day)[-DAY_SAMPLES:]
             self.week = sorted(week)[-WEEK_SAMPLES:]
-            hexid = re.compile(r"^[0-9a-f]{64}$")
             self.replacements.extend(x for x in (st.get("replacements") or [])[:REPLACEMENTS] if isinstance(x, dict)
                                      and hexid.match(str(x.get("old"))) and hexid.match(str(x.get("new")))
                                      and type(x.get("t")) in (int, float) and math.isfinite(x["t"])
@@ -299,9 +456,21 @@ class Tank:
             self.replacements.clear()
             self.replaced_of = {}
 
-    def save_state(self):
-        local._write(STATE, {"history": {"24h": self.day, "7d": self.week}, "replacements": list(self.replacements),
-                             "replaced_of": self.replaced_of})
+    saving = False  # True while save_state runs, so a stop signal does not write on top of it
+
+    def save_state(self, full=False):
+        """Every ten minutes, the history, the replacements and the notes of replaced and gone
+        transactions; when the watcher stops (full), the notes of mined ones as well."""
+        doc = {"history": {"24h": self.day, "7d": self.week}, "replacements": list(self.replacements),
+               "replaced_of": self.replaced_of}
+        # Every ten minutes the replaced and gone notes, which are few; the mined ones, a block's worth
+        # every ten minutes and kept an hour, only when the watcher stops.
+        doc["gone"] = self.gone if full else {t: g for t, g in self.gone.items() if g.get("s") != "mined"}
+        self.saving = True
+        try:
+            local._write(STATE, doc)
+        finally:
+            self.saving = False
 
     def sample(self):
         """One history sample a minute: what waits, by grade and by fee band, in vbytes."""
@@ -317,12 +486,12 @@ class Tank:
         row = [int(now), mix["clean"][1], mix["sewage"][1], mix["gray"][1], mix["ungraded"][1], len(self.txs)] + bands
         # rows from a clock that ran ahead are dropped, so the series stay in order
         self.day = [x for x in self.day if now - 86400 < x[0] < now][-(DAY_SAMPLES - 1):] + [row]
-        write_gz(f"{self.root}/h/24h.json.gz", self.day)
+        self.store.put("h/24h.json", self.day)
         self.week = [x for x in self.week if now - 7 * 86400 < x[0] < now]
-        if not self.week or now - self.week[-1][0] >= WEEK_EVERY - 30 or not os.path.exists(f"{self.root}/h/7d.json.gz"):
+        if not self.week or now - self.week[-1][0] >= WEEK_EVERY - 30 or self.store.get("h/7d.json") is None:
             if not self.week or now - self.week[-1][0] >= WEEK_EVERY - 30:
                 self.week = self.week[-(WEEK_SAMPLES - 1):] + [row]
-            write_gz(f"{self.root}/h/7d.json.gz", self.week)
+            self.store.put("h/7d.json", self.week)
         if mono - self.last_save >= 600:
             self.last_save = mono
             self.save_state()
@@ -341,8 +510,8 @@ class Tank:
         self.blocks, self.block_text = [], {}
         self.seq = None
         self.dirty.clear()
-        for d in ("i", "b"):
-            shutil.rmtree(f"{self.root}/{d}", ignore_errors=True)
+        for d in ("i/", "b/"):
+            self.store.drop_prefix(d)
 
     # ---------------------------------------------------------------- one turn
 
@@ -896,11 +1065,26 @@ class Tank:
                 "time": e.time, "rbf": e.rbf, "parents": list(e.depends), "children": sorted(self.children.get(e.txid, ()))[:50],
                 "replaces": self.replaced_of.get(e.txid, [])}
 
+    def flush_gone(self):
+        """x/<s>.json for each shard whose notes of what left changed."""
+        if not self.dirty_gone:
+            return
+        gb = collections.defaultdict(dict)
+        for t, g in self.gone.items():
+            if shard(t) in self.dirty_gone:
+                gb[shard(t)][t] = g
+        for s in self.dirty_gone:
+            if gb.get(s):
+                self.store.put(f"x/{s}.json", gb[s])
+            else:
+                self.store.drop(f"x/{s}.json")
+        self.dirty_gone.clear()
+
     def write_shard(self, s):
         """i/<s>.json: every waiting transaction in the shard, graded ones with their record, read back
-        from the file when it is not new. One whose record is lost is graded again."""
-        path = f"{self.root}/i/{s}.json.gz"
-        cur = read_gz(path) if os.path.exists(path) else {}
+        from the store when it is not new. One whose record is lost is graded again."""
+        name = f"i/{s}.json"
+        cur = self.store.read(name) or {}
         doc = {}
         for t in sorted(self.by_shard.get(s, ())):
             e = self.txs[t]
@@ -916,14 +1100,11 @@ class Tank:
                         self.more = True
             doc[t] = dict(rec, mp=self.mp(e)) if rec is not None else {"id": t, "ug": 1, "vs": e.vsize, "w": e.weight, "f": e.fee, "mp": self.mp(e)}
         if doc:
-            write_gz(path, doc)
+            self.store.put(name, doc)
             for t in doc:
                 self.pending.pop(t, None)
         else:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            self.store.drop(name)
 
     def write_all(self):
         """Notes of what left first, then the waiting transactions, the projected blocks, the summary,
@@ -934,20 +1115,7 @@ class Tank:
             for t in [t for t, g in self.gone.items() if now - g["t"] >= (MINED_SECONDS if g["s"] == "mined" else TOMBSTONE_SECONDS)]:
                 del self.gone[t]
                 self.dirty_gone.add(shard(t))
-        if self.dirty_gone:
-            gb = collections.defaultdict(dict)
-            for t, g in self.gone.items():
-                if shard(t) in self.dirty_gone:
-                    gb[shard(t)][t] = g
-            for s in self.dirty_gone:
-                if gb.get(s):
-                    write_gz(f"{self.root}/x/{s}.json.gz", gb[s])
-                else:
-                    try:
-                        os.remove(f"{self.root}/x/{s}.json.gz")
-                    except OSError:
-                        pass
-            self.dirty_gone.clear()
+        self.flush_gone()
         while self.dirty:
             s = self.dirty.pop()
             try:
@@ -959,17 +1127,14 @@ class Tank:
         for d in docs:
             text = json.dumps(d, separators=(",", ":"))
             if self.block_text.get(d["n"]) != text:
-                write_gz(f"{self.root}/b/{d['n']}.json.gz", d, text)
+                self.store.put(f"b/{d['n']}.json", d, text)
                 self.block_text[d["n"]] = text
         self.write_audits()
         self.sample()
         self.write_summary(docs=docs)
         self.write_tip()
         for n in [n for n in self.block_text if n >= len(docs)]:
-            try:
-                os.remove(f"{self.root}/b/{n}.json.gz")
-            except OSError:
-                pass
+            self.store.drop(f"b/{n}.json")
             del self.block_text[n]
 
     def write_audits(self):
@@ -1056,10 +1221,10 @@ class Tank:
                "capped": max(0, len(self.txs) - MAX_GRADED), "grading": self.more,
                "blocks": heads, "fee": self.fees(docs), "latest": latest, "replacements": list(self.replacements), "cap": local.block_max_weight(800_000),
                "height": self.height}
-        write_gz(f"{self.root}/summary.json.gz", doc)
+        self.store.put("summary.json", doc)
 
     def write_tip(self):
-        write_gz(f"{self.root}/tip.json.gz", {"seq": self.seq, "t": int(time.time()), "n": len(self.txs),
+        self.store.put("tip.json", {"seq": self.seq, "t": int(time.time()), "n": len(self.txs),
                                               "vsize": sum(e.vsize for e in self.txs.values()), "blocks": len(self.blocks),
                                               "height": self.height})
 
@@ -1085,5 +1250,6 @@ def write_gz(path, obj, text=None):
 
 
 def clear(out):
-    """Remove every mempool file, as when the watcher is turned off: pages then say so."""
+    """Remove the mempool's files on disk (the audits), as when the watcher is turned off. What it
+    served from memory went with it, and the pages say the view is off."""
     shutil.rmtree(f"{out}/d/m", ignore_errors=True)

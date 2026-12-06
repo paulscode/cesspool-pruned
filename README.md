@@ -30,17 +30,20 @@ store. Upstream's own README follows [below](#cesspoollol).
 
 ## Run it
 
-One image, two processes sharing `/data`:
+One image, two processes sharing `/data` and one network (the web process reaches the updater's
+mempool data and transaction checker on 127.0.0.1):
 
     docker buildx build -f docker/Dockerfile -t cesspool-pruned --load .
 
     docker run -d --name cesspool-web -p 8080:8080 -v cesspool:/data cesspool-pruned
-    docker run -d --name cesspool-updater -v cesspool:/data \
+    docker run -d --name cesspool-updater -v cesspool:/data --network container:cesspool-web \
         -e CESSPOOL_RPC_URL=http://node:8332 -e CESSPOOL_RPC_USER=user -e CESSPOOL_RPC_PASS=pass \
         cesspool-pruned /app/docker/updater.sh
 
-The web process serves a page that says what the updater is waiting for until the first blocks
-are graded, then the site. `http://<host>:8080/status.json` says where things stand.
+Where the two cannot share a network (Umbrel), set `CESSPOOL_UPDATER_BIND` and `CESSPOOL_UPDATER_ALLOW`
+on the updater and `CESSPOOL_UPDATER_HOST` on the web process (see Settings). The web process serves a
+page that says what the updater is waiting for until the first blocks are graded, then the site.
+`http://<host>:8080/status.json` says where things stand.
 
 The build compiles the verdict engine from [Plumb](https://github.com/plumb-node/plumb) at the tag
 `cesspool/site.py` names (about three minutes on a fast machine) and refuses to build when the two
@@ -64,8 +67,9 @@ Environment variables of the updater. Only the first is required.
 | `CESSPOOL_SETTINGS_PAGE` | `1` to put backfill, the disk limit and the mempool in a form on `/about/`, for platforms with no settings form (Umbrel). The web process then needs `/data` writable, for `settings.json` alone, and the choice saved there wins over the two variables above | off |
 | `CESSPOOL_MEMPOOL` | `0` to leave the mempool alone (the settings form's choice wins where there is one) | `1` |
 | `CESSPOOL_MEMPOOL_MAX_TX` | waiting transactions graded at once; the rest are listed, not graded | `50000` |
-| `CESSPOOL_PREVIEW_BIND`, `CESSPOOL_PREVIEW_PORT` | where the transaction checker listens, in the updater | `127.0.0.1`, `8082` |
-| `CESSPOOL_PREVIEW_UPSTREAM` | of the **web** process: where nginx finds the checker, when the two do not share loopback | `127.0.0.1:8082` |
+| `CESSPOOL_UPDATER_BIND` | where the updater's two small servers listen: the mempool's data (port 8083) and the transaction checker (8082), the ports nginx expects | `127.0.0.1` |
+| `CESSPOOL_UPDATER_ALLOW` | with a bind beyond loopback, the addresses they answer (the web container's); empty: any that reach the port | empty |
+| `CESSPOOL_UPDATER_HOST` | of the **web** process: where nginx finds those two, when the processes do not share loopback (Umbrel: the updater's address). An IP address, or a name that resolves when nginx starts | `127.0.0.1` |
 | `CESSPOOL_LN_BACKEND` | `lnd`, `cln`, `auto`, or empty | empty: no Lightning pages |
 | `CESSPOOL_LND_REST_URL`, `CESSPOOL_LND_TLS_CERT`, `CESSPOOL_LND_MACAROON` | LND, or Lightning Fork, which is LND | |
 | `CESSPOOL_CLN_SOCKET` | Core Lightning's `lightning-rpc` | |
@@ -112,8 +116,10 @@ prune height: both the block and its record of the coins the block spent are gon
 
 A third process in the updater, `tools/mempool.py`, asks the node every two seconds what is waiting
 (`getrawmempool` with its sequence number), grades what is new with the same engine and classifier as
-a block, and writes what the pages read under `/d/m/`: nothing a visitor does makes it ask the node
-anything. The pages:
+a block, and keeps what the pages read in memory. It serves that itself on port 8083 (`GET
+/d/m/<name>.json`), and nginx passes `/d/m/` to it: files that change every two seconds would cost the
+disk a write each, and the pages never need them to outlive the process. Only the block audits are
+files. Nothing a visitor does makes the watcher ask the node anything. The pages:
 
 - `/mempool/`, "The holding tank": the projected blocks as jars filling, what waits by grade, fee
   levels, the node's own next block (`getblocktemplate`) graded as a mined block is, what each policy

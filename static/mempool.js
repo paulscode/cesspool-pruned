@@ -2,8 +2,9 @@
 // /mempool-block/<n> and the transaction page's states for a transaction that is not in a graded block:
 // Waiting, Mined (swapped in place), Replaced, Left and Not found.
 //
-// cesspool/mempool.py writes what is waiting as static JSON under /d/m/ (tip, summary, b/<n>, i/<xxx>,
-// x/<xxx>); this script reads it and polls /d/m/tip.json while the page is on screen. Nothing here asks
+// cesspool/mempool.py serves what is waiting as JSON under /d/m/ (tip, summary, b/<n>, i/<xxx>, x/<xxx>,
+// h/), from memory; this script reads it and polls /d/m/tip.json while the page is on screen. A 404
+// means "not there" (or, for the tip, the view is off); any other failure is a moment's hiccup, ridden out. Nothing here asks
 // the node anything. Everything is built with createElement and text nodes; no transaction data is
 // parsed as HTML.
 (function () {
@@ -80,10 +81,11 @@
   }
 
   // Calls back with /d/m/tip.json each time it changes, and with null when there is none (the mempool
-  // view is off, or not written yet). Only while the page is on screen.
+  // view is off, or the watcher is starting again). One missing answer after a good one is not taken
+  // for that: a page does not blank itself for a moment's hiccup. Only while the page is on screen.
   // A callback may return a promise: the next check waits for it, so two never overlap.
   function watch(cb, every) {
-    var last, busy = false;
+    var last, busy = false, missed = false;
     function done() { busy = false; }
     function tick() {
       if (document.hidden || busy) return;
@@ -92,6 +94,8 @@
         .then(function (r) { return r.status === 404 ? null : r.ok ? r.json() : undefined; })
         .then(function (t) {
           if (t === undefined) return done();
+          if (t === null && last && last !== "null" && !missed) { missed = true; return done(); }
+          missed = false;
           var key = JSON.stringify(t);
           if (key === last) return done();
           last = key;
@@ -106,7 +110,8 @@
     return function () { clearInterval(timer); document.removeEventListener("visibilitychange", tick); };
   }
 
-  // A line that says so when the watcher has written nothing for a while: its node away, or it stopped.
+  // A line that says so when the watcher has written nothing new for a while: its node away. (A watcher
+  // that stopped serves nothing at all, and the page says the view is off or starting.)
   // The pages then keep what they last showed, marked as old.
   function staleness(app) {
     var line = app.querySelector(".mpstale"), tip = null;
@@ -187,7 +192,7 @@
     watch(function (tip) {
       if (!tip) return clear();
       getJSON("/d/m/summary.json", tip.t).then(function (s) {
-        if (!s) return clear();
+        if (!s) return;  // a fetch that failed for a moment: keep what is shown; the tip says when the view is off
         row.textContent = "";
         line.textContent = "";
         if (s.loading) {
@@ -424,6 +429,7 @@
       if (!tip) return say(["The mempool view is off, or starting; this page fills in once it runs."]);
       return Promise.all([getJSON("/d/m/b/" + n + ".json", tip.t), getJSON("/d/m/summary.json", tip.t), getCatalog()]).then(function (r) {
         var d = r[0], s = r[1], cat = r[2];
+        if (!d && view && s && s.blocks.length > n) return;  // the summary has it: a fetch that failed for a moment
         if (!d) {
           var have = s ? s.blocks.length : 0;
           return say([s && s.loading ? "Your node is still loading its mempool. " : have

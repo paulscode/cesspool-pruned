@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from cesspool import local, preview, rpc  # noqa: E402
+from cesspool import local, mempool, preview, rpc  # noqa: E402
 
 HEADER = "X-Cesspool-Preview"
 MAX_BODY = 1_000_000
@@ -91,11 +91,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
-    """At most MAX_CONNECTIONS at once; the rest are closed at once. nginx in front sends one at a time
+    """At most 16 connections at once; the rest are closed at once. nginx in front sends one at a time
     anyway; this is for a checker reachable on a shared network without it."""
+    request_queue_size = 32
     daemon_threads = True
     slots = threading.BoundedSemaphore(16)
     read = set()  # requests read in full, by id
+
+    def verify_request(self, request, client_address):
+        allowed = mempool.allowed_clients()
+        return not allowed or client_address[0] in allowed
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
@@ -119,8 +124,9 @@ class Server(ThreadingHTTPServer):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", type=int, default=int(os.environ.get("CESSPOOL_PREVIEW_PORT") or 8082))
-    ap.add_argument("--bind", default=os.environ.get("CESSPOOL_PREVIEW_BIND") or "127.0.0.1")
+    ap.add_argument("--port", type=int, default=8082)  # the port docker/web.sh points nginx at
+    # CESSPOOL_PREVIEW_BIND is what 0.3.0's first builds read; still taken.
+    ap.add_argument("--bind", default=os.environ.get("CESSPOOL_UPDATER_BIND") or os.environ.get("CESSPOOL_PREVIEW_BIND") or "127.0.0.1")
     a = ap.parse_args()
     os.umask(0o022)
     local.prepare()  # the checker's chain, and the state directory its temporary files go in

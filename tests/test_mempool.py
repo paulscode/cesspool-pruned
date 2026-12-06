@@ -25,6 +25,7 @@ class Harness:
         self.node = fakenode.Node(self.chain, "a", "b")
         self.ns = ns
         self.mempool = ns.module("mempool")
+        self.mempool.Store = mirror_store(self.mempool.Store, os.path.join(ns.out, "d", "m"))
         rpc = ns.module("rpc")
         if not engine:
             rows = support.rows(name)
@@ -39,6 +40,42 @@ class Harness:
 
     def m(self, rel):
         return os.path.join(self.ns.out, "d", "m", rel)
+
+
+def mirror_store(Store, root):
+    """The watcher keeps its files in memory and serves them (mempool.make_server); for the tests, a
+    store that also writes each to disk, as <name>.gz, and only when its bytes change, so that tests
+    can read them, and see which were written, as files."""
+    class Mirror(Store):
+        def put(self, name, obj, text=None):
+            super().put(name, obj, text)
+            path = os.path.join(root, name + ".gz")
+            data = self.files[name]
+            try:
+                with open(path, "rb") as f:
+                    if f.read() == data:
+                        return
+            except OSError:
+                pass
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+
+        def drop(self, name):
+            super().drop(name)
+            path = os.path.join(root, name + ".gz")
+            try:
+                os.remove(path)
+                d = os.path.dirname(path)
+                if d != root and not os.listdir(d):
+                    os.rmdir(d)
+            except OSError:
+                pass
+
+        def drop_prefix(self, prefix):
+            for n in self.names(prefix):
+                self.drop(n)
+    return Mirror
 
 
 def records(ns, name):
@@ -142,16 +179,15 @@ class DepartureTests(unittest.TestCase):
                     live.update(read(hn.m("i/" + name)))
                 self.assertNotIn(mined["txid"], live)
                 self.assertIn(rbf["txid"], live)
-                # Tombstones survive a restart, and a day later they are gone.
+                # Tombstones survive a restart (written to the state file when the watcher stops), and a
+                # day later they are gone.
+                hn.tank.save_state(full=True)
                 tank2 = hn.mempool.Tank(hn.tank.node, ns.out, "blake2b")
                 self.assertIn(replaced["txid"], tank2.gone)
                 for g in tank2.gone.values():
                     g["t"] -= 2 * 86400
                 tank2.turn()
-                left = {}
-                for name in os.listdir(hn.m("x")):
-                    left.update(read(hn.m("x/" + name)))
-                self.assertEqual(left, {})
+                self.assertEqual(files(hn, "x"), {})
             finally:
                 hn.close()
 
@@ -486,14 +522,14 @@ class MoreTroubleTests(unittest.TestCase):
         with support.cesspool() as ns:
             hn = Harness(ns)
             try:
-                real, n = hn.mempool.write_gz, [0]
+                real, n = hn.tank.store.put, [0]
 
-                def full(path, obj, text=None):
+                def full(name, obj, text=None):
                     n[0] += 1
                     if n[0] == 3:
-                        raise OSError(28, "No space left on device")
-                    return real(path, obj, text)
-                hn.mempool.write_gz = full
+                        raise OSError(12, "Cannot allocate memory")
+                    return real(name, obj, text)
+                hn.tank.store.put = full
                 with self.assertRaises(OSError):
                     hn.turn()
                 hn.turn()
@@ -658,6 +694,101 @@ class AuditTests(unittest.TestCase):
                 self.assertIsNone(hn.tank.gbt)
             finally:
                 hn.close()
+
+
+@unittest.skipUnless(support.HAVE_REORG_WATCH, "needs reorg-watch (REORG_WATCH_REAL)")
+class ServeTests(unittest.TestCase):
+    def test_the_watcher_serves_its_files_from_memory(self):
+        import gzip as gz, http.client, threading
+        with support.cesspool() as ns:
+            hn = Harness(ns)
+            try:
+                hn.turn()
+                srv = hn.mempool.make_server(hn.tank.store, "127.0.0.1", 0)
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                port = srv.server_address[1]
+
+                def get(path, method="GET"):
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    c.request(method, path)
+                    r = c.getresponse()
+                    return r.status, r.getheader("Content-Encoding"), r.read()
+                code, enc, body = get("/d/m/summary.json?s=123")
+                self.assertEqual((code, enc), (200, "gzip"))
+                self.assertEqual(json.loads(gz.decompress(body))["count"], len(hn.chain.mempool))
+                shard = next(iter(hn.tank.store.names("i/")))
+                self.assertEqual(get("/d/m/" + shard)[0], 200)
+                for bad in ("/d/m/nothing.json", "/d/m/../../etc/passwd", "/d/m/i/../summary.json", "/etc/passwd", "/d/m/audit/1.json"):
+                    self.assertEqual(get(bad)[0], 404, bad)
+                self.assertNotEqual(get("/d/m/summary.json", "POST")[0], 200)
+                srv.shutdown()
+                srv.server_close()
+            finally:
+                hn.close()
+
+
+class ServeEdgeTests(unittest.TestCase):
+    def test_allow_list_head_404_and_busy(self):
+        import gzip as gz, http.client, threading
+        with support.cesspool({"CESSPOOL_UPDATER_ALLOW": "10.9.9.9, 10.9.9.10"}) as ns:
+            mp = ns.module("mempool")
+            self.assertEqual(mp.allowed_clients(), {"10.9.9.9", "10.9.9.10", "127.0.0.1", "::1"})
+            store = mp.Store()
+            store.put("tip.json", {"n": 1})
+            srv = mp.make_server(store, "127.0.0.1", 0)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            port = srv.server_address[1]
+
+            def ask(method, path):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request(method, path)
+                r = c.getresponse()
+                return r.status, r.read(), r.getheader("Server")
+            code, body, server = ask("HEAD", "/d/m/tip.json")
+            self.assertEqual((code, body, server), (200, b"", "cesspool-mempool"))
+            code, body, _ = ask("GET", "/d/m/b/9.json")
+            self.assertEqual((code, json.loads(body)), (404, {"error": "not found"}))
+            for _ in range(2):  # every slot taken (again once the last requests' threads have let theirs go)
+                while srv.slots.acquire(blocking=False):
+                    pass
+                time.sleep(0.3)
+            code, body, _ = ask("GET", "/d/m/tip.json")
+            self.assertEqual((code, json.loads(body)), (503, {"error": "busy"}))
+            srv.shutdown()
+            srv.server_close()
+        with support.cesspool() as ns:
+            self.assertEqual(ns.module("mempool").allowed_clients(), set())
+
+
+class StateNotesTests(unittest.TestCase):
+    def test_notes_saved_by_kind_loaded_with_care_and_old_files_taken_in(self):
+        with support.cesspool() as ns:
+            mp = ns.module("mempool")
+            now = int(time.time())
+            a, b, c, d = ("a" * 64, "b" * 64, "c" * 64, "d" * 64)
+            t = mp.Tank(None, ns.out, "blake2b")
+            t.gone = {a: {"s": "mined", "t": now, "h": 5}, b: {"s": "replaced", "t": now, "by": c, "rate": 1.0, "to": 2.0}}
+            t.save_state()
+            with open(mp.STATE) as f:
+                self.assertEqual(set(json.load(f)["gone"]), {b})          # mined notes only on a stop
+            t.save_state(full=True)
+            with open(mp.STATE) as f:
+                st = json.load(f)
+            self.assertEqual(set(st["gone"]), {a, b})
+            st["gone"].update({"xyz": {"s": "gone", "t": now}, c: {"s": "odd", "t": now}, d: {"s": "mined", "t": now - 7200}})
+            with open(mp.STATE, "w") as f:
+                json.dump(st, f)
+            # what an earlier release left on disk: its notes are taken in, its files go, the audits stay
+            root = os.path.join(ns.out, "d", "m")
+            for rel, doc in (("x/eee.json.gz", {"e" * 64: {"s": "gone", "t": now}}), ("tip.json.gz", {}), ("i/abc.json.gz", {}),
+                             ("audit/5.json.gz", {"h": 5})):
+                os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+                with gzip.open(os.path.join(root, rel), "wt") as f:
+                    json.dump(doc, f)
+            t2 = mp.Tank(None, ns.out, "blake2b")
+            self.assertEqual(set(t2.gone), {a, b, "e" * 64})
+            self.assertEqual(sorted(os.listdir(root)), ["audit"])
+            self.assertIn(b, t2.store.read(f"x/{b[:3]}.json"))              # served at once, before a turn
 
 
 class RawTests(unittest.TestCase):

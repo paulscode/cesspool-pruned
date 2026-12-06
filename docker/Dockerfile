@@ -233,6 +233,7 @@ assert site.PLUMB_TAG == '${PLUMB_TAG}'
 print('pool rules and site load;', len(site.PLUMB_FILTERS), 'Plumb filters')
 "
 nginx -t -c /app/docker/nginx.conf -e stderr
+CESSPOOL_WEB_CHECK=1 sh /app/docker/web.sh   # with the locations web.sh adds: the mempool's and the checker's
 rm -rf /tmp/smoke* /tmp/cesspool-nginx* "/tmp/test_common bitcoin"
 test -z "$(ls -A /tmp)"
 EOF
