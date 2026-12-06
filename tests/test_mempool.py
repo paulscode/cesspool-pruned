@@ -299,6 +299,30 @@ class SoftwareTests(unittest.TestCase):
 
 
 @unittest.skipUnless(support.HAVE_REORG_WATCH, "needs reorg-watch (REORG_WATCH_REAL)")
+class ScratchTests(unittest.TestCase):
+    def test_full_scratch_falls_back_to_home(self):
+        with support.cesspool() as ns:
+            mp, home = ns.module("mempool"), ns.module("process").HOME
+            tried, real = [], mp.checker_in
+            mp.SCRATCH = os.path.join(home, "shm")
+            os.makedirs(mp.SCRATCH)
+
+            def checker_in(where, txs, timeout):
+                tried.append(where)
+                if where == mp.SCRATCH:
+                    raise OSError(28, "No space left on device")
+                return {"ok": True}
+            mp.checker_in = checker_in
+            self.assertEqual(mp.run_checker([]), {"ok": True})
+            self.assertEqual(tried, [mp.SCRATCH, home])
+            mp.SCRATCH, tried[:] = home, []
+            mp.checker_in = lambda where, txs, timeout: (tried.append(where), (_ for _ in ()).throw(OSError(28, "full")))[1]
+            with self.assertRaises(OSError):
+                mp.run_checker([])
+            self.assertEqual(tried, [home])
+            mp.checker_in = real
+
+
 class WriteTests(unittest.TestCase):
     def test_a_quiet_turn_writes_nothing_and_a_change_writes_only_its_shard(self):
         with support.cesspool() as ns:

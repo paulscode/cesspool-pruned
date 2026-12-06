@@ -145,12 +145,25 @@ def grade_one(t, row):
     return rec, tier, spam, k
 
 
+SCRATCH = "/dev/shm" if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK | os.X_OK) else process.HOME
+
+
 def run_checker(txs, timeout=None):
     """process.run_checker, with a time limit: plumb-check rows keyed by txid, one test_bitcoin run for
     all txs given; a run past `timeout` seconds fails as a failed run does. A copy rather than a change
     to process.py, because process.py is part of what local.grader() fingerprints, and a change to it
-    makes every install grade its whole history again."""
-    with tempfile.TemporaryDirectory(dir=process.HOME) as d:
+    makes every install grade its whole history again. The two files go in memory (/dev/shm) when the
+    container has it: a batch every two seconds written to disk is most of what this watcher writes."""
+    try:
+        return checker_in(SCRATCH, txs, timeout)
+    except OSError:
+        if SCRATCH == process.HOME:
+            raise
+        return checker_in(process.HOME, txs, timeout)  # /dev/shm full (a container's is often 64 MB)
+
+
+def checker_in(where, txs, timeout):
+    with tempfile.TemporaryDirectory(dir=where) as d:
         inp, out = f"{d}/in.txt", f"{d}/out.txt"
         with open(inp, "w") as f:
             for t in txs:
