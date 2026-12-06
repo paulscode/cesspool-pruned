@@ -152,8 +152,9 @@ def run_checker(txs, timeout=None):
     """process.run_checker, with a time limit: plumb-check rows keyed by txid, one test_bitcoin run for
     all txs given; a run past `timeout` seconds fails as a failed run does. A copy rather than a change
     to process.py, because process.py is part of what local.grader() fingerprints, and a change to it
-    makes every install grade its whole history again. The two files go in memory (/dev/shm) when the
-    container has it: a batch every two seconds written to disk is most of what this watcher writes."""
+    makes every install grade its whole history again. The two files, and the data directory the engine
+    makes for itself, go in memory (/dev/shm) when the container has it: a batch every two seconds
+    written to disk is most of what this watcher would write."""
     try:
         return checker_in(SCRATCH, txs, timeout)
     except OSError:
@@ -169,7 +170,8 @@ def checker_in(where, txs, timeout):
             for t in txs:
                 prev = ",".join(f'{v["prevout"]["scriptPubKey"]["hex"]}:{sats(v["prevout"]["value"])}' for v in t["vin"])
                 f.write(f'{t["txid"]} {t["hex"]} {prev}\n')
-        env = dict(os.environ, PLUMB_CHECK_IN=inp, PLUMB_CHECK_OUT=out)
+        # TMPDIR: test_bitcoin makes a data directory of its own on every run, under /tmp otherwise.
+        env = dict(os.environ, PLUMB_CHECK_IN=inp, PLUMB_CHECK_OUT=out, TMPDIR=d)
         try:
             r = subprocess.run([process.CHECKER, "--run_test=plumb_check_tests", "--log_level=error"], env=env,
                                capture_output=True, text=True, timeout=timeout)
